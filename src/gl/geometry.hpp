@@ -1,10 +1,11 @@
 #pragma once
-// S5 geometry: every draw (immediate mode, client arrays, VBOs, display lists) becomes a DrawPacket in
-// the list of the frame being recorded (D51). S6 turns packets into pipelines + vkCmdDraw.
+// S5 geometry: every draw (immediate mode, client arrays, VBOs, display lists) becomes a Geometry (vertex
+// bindings + layout), recorded as a Vulkan draw by emit() (S6, draw.cpp).
 //
 // Decisions: D52 draw modes, D53 quads through one shared uint32 index buffer, D54 client arrays copied
 // verbatim (one memcpy when interleaved), D55 glBufferData orphans, D56 static memory, D57 display
-// lists, D58 immediate-mode layout, D59 matrix snapshots + dirty-mask hook.
+// lists, D58 immediate-mode layout, D59 dirty-mask hook (its matrix snapshots became D62's push constants +
+// Xform block in S6).
 #include <cstdint>
 
 #include "core/podvec.hpp"
@@ -39,27 +40,32 @@ struct Geometry {
     VertexAttr attr[kArrayCount];
 };
 
-// Matrix snapshot (D59): tops of every stack, written to the frame arena when one changed.
-struct Matrices {
-    Mat4 modelview;
-    Mat4 projection;
-    Mat4 texture[kUnits];
-};
-
+// Test hook (D51 packets, S6): with capture_packets set, every recorded draw is also appended to the packet
+// list of the frame being recorded. Off by default: Release draws never build packets.
 struct DrawPacket {
     Geometry geo;
-    VkBuffer index_buffer;      // QUADS: the shared quad index buffer (D53); else VK_NULL_HANDLE
+    VkBuffer index_buffer;      // QUADS: the shared quad index buffer (D53 / D64 FLAT pattern); else VK_NULL_HANDLE
     std::uint32_t index_count;  // QUADS: count / 4 * 6
     float color[4];             // current values for attributes not in geo.attr_mask
     float normal[3];
     float texcoord[kUnits][4];
-    VkBuffer matrices;          // Matrices snapshot
-    VkDeviceSize matrices_offset;
-    std::uint32_t dirty;        // State::dirty since the previous packet (D59 hook for S6)
+    Mat4 modelview;             // pushed with the draw (D62)
+    VkBuffer xform;             // projection / texture-matrix block bound for the draw (D62)
+    VkDeviceSize xform_offset;
+    VkPipeline pipeline;
+    std::uint32_t dirty;        // State::dirty consumed by the draw (D59)
 };
-
-// Packets of the frame being recorded (cleared when the next frame begins).
+extern bool capture_packets;
+// Packets of the frame being recorded (cleared when the next frame begins; empty unless capture_packets).
 const PodVec<DrawPacket>& frame_packets();
+
+// S6 frame hooks (draw.cpp). frame_end: called by EGL before the frame's command buffer is submitted (ends
+// the render pass; a clear with no draw after it still runs). end_pass: closes the render pass so transfer
+// commands can be recorded (tests, S7 read-backs); the next draw opens a new one (D28: the default depth is
+// not kept across passes).
+void frame_end();
+void end_pass();
+void draw_shutdown();
 
 // Shared object namespace (D36): buffers + display lists + the quad index buffer. Called by EGL before
 // the Vulkan core goes away (eglTerminate); frees everything and forgets every name.
@@ -69,7 +75,7 @@ void objects_shutdown();
 std::uint32_t type_size(GLenum type);
 // Vertices forming whole primitives (glspec30 2.6.1: incomplete primitives are ignored).
 std::uint32_t usable_count(GLenum mode, std::uint32_t n);
-// Emits a packet for `g` (bindings filled) with the current values and matrices of `s`.
+// Records the draw of `g` (bindings filled) with the state of `s` (draw.cpp, S6).
 void emit(State& s, const Geometry& g);
 VkBuffer buffer_storage(GLuint name);  // VK_NULL_HANDLE: no storage
 VkDeviceSize buffer_size(GLuint name);

@@ -171,6 +171,7 @@ VkResult flush_frame() {
 #if defined(VK_USE_PLATFORM_ANDROID_KHR)
     if (g.draw && g.draw->kind == SurfaceKind::Window && g.draw->live) wait = g.draw->sc.take_wait();
 #endif
+    gl::frame_end();  // S6: closes the render pass (and runs a clear nothing was drawn after)
     g.frame_open = false;
     return g.ring.submit(wait, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_NULL_HANDLE);
 }
@@ -633,6 +634,7 @@ EGLBoolean EGLAPIENTRY eglSwapBuffers(EGLDisplay dpy, EGLSurface surface) {
 #if defined(VK_USE_PLATFORM_ANDROID_KHR)
     if (s->kind == SurfaceKind::Window) {
         begin_frame();
+        gl::frame_end();
         r = s->sc.present(g.ring);  // submits the frame (with or without an image) and presents
         g.frame_open = false;
         begin_frame();  // D35: the next frame starts now; its image is acquired on first use

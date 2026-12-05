@@ -53,6 +53,7 @@ public:
     // Free `buffer` once the GPU is done with every frame recorded so far (D55).
     void retire(VkBuffer buffer, VmaAllocation alloc) { frames_[index_].retired.push_back({buffer, alloc}); }
     std::uint64_t serial() const { return serial_; }
+    std::uint32_t index() const { return index_; }  // slot of the frame being recorded
 
 private:
     static VkCommandBuffer begin_upload(Frame& f);

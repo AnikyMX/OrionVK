@@ -38,6 +38,7 @@ void glTexEnvf(GLenum target, GLenum pname, GLfloat param);
 void glTexEnvfv(GLenum target, GLenum pname, const GLfloat* params);
 void glTexGeni(GLenum coord, GLenum pname, GLint param);
 void glTexGenfv(GLenum coord, GLenum pname, const GLfloat* params);
+void glClear(GLbitfield mask);
 void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
 void glClearDepth(GLdouble depth);
 void glViewport(GLint x, GLint y, GLsizei width, GLsizei height);

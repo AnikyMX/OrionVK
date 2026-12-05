@@ -33,6 +33,7 @@ EGLSurface g_pb;
 EGLContext g_ctx;
 
 void setup() {
+    capture_packets = true;
     g_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     CHECK(eglInitialize(g_dpy, nullptr, nullptr));
     const EGLint cfg_attr[] = {EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
@@ -55,12 +56,14 @@ struct Pending {
     const std::uint8_t* ptr;
     std::vector<std::uint8_t> want;
     const char* what;
+    bool floats;  // compare as floats (0 == -0) instead of bytes
 };
 std::vector<Pending> g_pending;
 
 // Copies `size` bytes at (buffer, offset) into a readback buffer within the current frame, to be
 // compared with `want` after end_frame().
-void expect_gpu(VkBuffer buffer, VkDeviceSize offset, const void* want, std::size_t size, const char* what) {
+void expect_gpu(VkBuffer buffer, VkDeviceSize offset, const void* want, std::size_t size, const char* what,
+                bool floats = false) {
     VkBufferCreateInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bi.size = size;
@@ -74,6 +77,8 @@ void expect_gpu(VkBuffer buffer, VkDeviceSize offset, const void* want, std::siz
     p.ptr = static_cast<const std::uint8_t*>(info.pMappedData);
     p.want.assign(static_cast<const std::uint8_t*>(want), static_cast<const std::uint8_t*>(want) + size);
     p.what = what;
+    p.floats = floats;
+    end_pass();  // transfers are recorded outside the render pass
     VkCommandBuffer cmd = egl::g.ring.current().cmd;
     // Our upload barrier targets vertex input; the test reads with a transfer, so it adds its own.
     VkMemoryBarrier mb{};
@@ -92,8 +97,26 @@ void end_frame() {
     vk::vkd.vkDeviceWaitIdle(vk::core.device);
     for (Pending& p : g_pending) {
         vmaInvalidateAllocation(vk::core.vma, p.mem, 0, VK_WHOLE_SIZE);
-        const bool same = std::memcmp(p.ptr, p.want.data(), p.want.size()) == 0;
-        if (!same) std::printf("FAIL readback mismatch: %s\n", p.what);
+        bool same = std::memcmp(p.ptr, p.want.data(), p.want.size()) == 0;
+        if (p.floats) {
+            same = true;
+            for (std::size_t i = 0; i + 4 <= p.want.size(); i += 4) {
+                float g, w;
+                std::memcpy(&g, p.ptr + i, 4);
+                std::memcpy(&w, p.want.data() + i, 4);
+                same &= g == w;
+            }
+        }
+        if (!same) {
+            std::printf("FAIL readback mismatch: %s\n", p.what);
+            if (p.want.size() % 4 == 0 && p.want.size() <= 64)
+                for (std::size_t i = 0; i < p.want.size(); i += 4) {
+                    float g, w;
+                    std::memcpy(&g, p.ptr + i, 4);
+                    std::memcpy(&w, p.want.data() + i, 4);
+                    std::printf("  [%zu] got %g want %g\n", i / 4, g, w);
+                }
+        }
         g_fail += !same;
         vmaDestroyBuffer(vk::core.vma, p.buf, p.mem);
     }
@@ -152,14 +175,7 @@ void check_block_layout(const Geometry& g) {
     CHECK(g.attr[kArrayTexCoord0 + 1].offset == 24 && g.attr[kArrayTexCoord0 + 1].type == GL_SHORT);
 }
 
-Matrices current_matrices() {
-    Matrices m{};
-    State& s = *cur;
-    m.modelview = s.modelview[s.modelview_depth];
-    m.projection = s.projection[s.projection_depth];
-    for (int u = 0; u < kUnits; ++u) m.texture[u] = s.unit[u].tex_stack[s.unit[u].tex_depth];
-    return m;
-}
+Mat4 current_modelview() { return cur->modelview[cur->modelview_depth]; }
 
 // ---- tests ---------------------------------------------------------------------------------------
 void test_immediate() {
@@ -345,7 +361,7 @@ void test_lists() {
     const float shift[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 20, 30, 1};  // translate (10, 20, 30)
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
-    const Matrices before = current_matrices();
+    const Mat4 before = current_modelview();
     const std::uint32_t n = packets().size();
 
     // bxm.a: NewList, PushMatrix, MultMatrixf, (client arrays), DrawArrays, PopMatrix, EndList.
@@ -360,7 +376,7 @@ void test_lists() {
     glEndList();
     CHECK(glGetError() == GL_NO_ERROR);
     CHECK(packets().size() == n);  // COMPILE: nothing executed
-    CHECK(std::memcmp(&before.modelview, &cur->modelview[cur->modelview_depth], sizeof(Mat4)) == 0);
+    CHECK(std::memcmp(&before, &cur->modelview[cur->modelview_depth], sizeof(Mat4)) == 0);
     CHECK(cur->modelview_depth == 0);
 
     // Overwrite the client data: the list holds its own copy (5.4).
@@ -374,18 +390,17 @@ void test_lists() {
     check_block_layout(p.geo);
     CHECK(p.geo.mode == GL_QUADS && p.geo.count == 4 && p.index_count == 6);
     expect_gpu(p.geo.bind[0].buffer, p.geo.bind[0].offset, saved.data(), 4 * 28, "list vertex data");
-    Matrices want = before;
-    want.modelview.m[12] = 10;
-    want.modelview.m[13] = 20;
-    want.modelview.m[14] = 30;
-    expect_gpu(p.matrices, p.matrices_offset, &want, sizeof want, "list draw matrices");
+    Mat4 want = before;
+    want.m[12] = 10;
+    want.m[13] = 20;
+    want.m[14] = 30;
+    CHECK(std::memcmp(&p.modelview, &want, sizeof want) == 0);  // pushed with the draw (D62)
 
-    // Unchanged matrices: the next packet reuses the snapshot and carries no dirty bits.
+    // Replay pushes / multiplies again: the modelview is dirty and pushed again with the same value.
     glCallList(base + 1);
-    // (replay pushes/mults again, so the snapshot is rewritten: modelview changed)
     const DrawPacket& p2 = packets().back();
     CHECK(p2.dirty & kDirtyModelview);
-    expect_gpu(p2.matrices, p2.matrices_offset, &want, sizeof want, "list replay matrices");
+    CHECK(std::memcmp(&p2.modelview, &want, sizeof want) == 0);
 
     // Recompiling replaces the list at glEndList; an empty list draws nothing.
     glNewList(base + 1, GL_COMPILE);
@@ -404,6 +419,8 @@ void test_lists() {
     CHECK(glGetError() == GL_NO_ERROR);
 }
 
+// D62: the modelview travels in push constants; the projection / texture-matrix block (Xform) is written to
+// the frame arena only when it changed, and the dirty mask a draw consumed is the state changed since the last.
 void test_snapshots() {
     end_frame();
     glEnableClientState(GL_VERTEX_ARRAY);
@@ -413,17 +430,29 @@ void test_snapshots() {
     const DrawPacket a = packets().back();
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 3);
     const DrawPacket b = packets().back();
-    CHECK(b.matrices == a.matrices && b.matrices_offset == a.matrices_offset);  // reused (D59)
-    CHECK(b.dirty == 0);
+    CHECK(b.xform == a.xform && b.xform_offset == a.xform_offset);  // reused
+    CHECK(b.dirty == 0 && b.pipeline == a.pipeline);
     glTranslatef(1, 2, 3);
     glEnable(GL_BLEND);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 3);
     const DrawPacket c = packets().back();
-    CHECK(c.matrices_offset != b.matrices_offset);
+    CHECK(c.xform_offset == b.xform_offset);  // the modelview is not in the block
     CHECK(c.dirty == (kDirtyModelview | kDirtyEnable));
-    const Matrices want = current_matrices();
-    expect_gpu(c.matrices, c.matrices_offset, &want, sizeof want, "snapshot after translate");
-    CHECK(c.matrices_offset % vk::core.props.limits.minUniformBufferOffsetAlignment == 0);
+    CHECK(c.pipeline != b.pipeline);  // blending is part of the key
+    CHECK(std::memcmp(&c.modelview, &cur->modelview[cur->modelview_depth], sizeof(Mat4)) == 0);
+    glMatrixMode(GL_PROJECTION);
+    glOrtho(0, 2, 0, 4, -1, 1);  // x' = x - 1, y' = y / 2 - 1, z' = -z
+    glMatrixMode(GL_MODELVIEW);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 3);
+    const DrawPacket d = packets().back();
+    CHECK(d.xform_offset != c.xform_offset && d.dirty == kDirtyProjection);
+    CHECK(d.xform_offset % vk::core.props.limits.minUniformBufferOffsetAlignment == 0);
+    // Xform.proj = C * P with C: y' = -y, z' = (z + w) / 2 (pbuffer: no pre-rotation).
+    const float proj[16] = {1, 0, 0, 0, 0, -0.5f, 0, 0, 0, 0, -0.5f, 0, -1, 1, 0.5f, 1};
+    expect_gpu(d.xform, d.xform_offset, proj, sizeof proj, "Xform projection", true);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     glDisable(GL_BLEND);
     glDisableClientState(GL_VERTEX_ARRAY);

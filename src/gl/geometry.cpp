@@ -11,22 +11,6 @@ namespace orionvk::gl {
 
 namespace {
 
-// ---- packets of the frame being recorded --------------------------------------------------------
-PodVec<DrawPacket> g_packets;
-std::uint64_t g_packets_serial = 0;
-
-// Matrix snapshot cache (D59): valid for one context within one frame.
-struct MatrixCache {
-    const State* owner;
-    std::uint64_t serial;
-    VkBuffer buffer;
-    VkDeviceSize offset;
-} g_mat{};
-
-// Shared quad index buffer (D53): 0,1,2, 0,2,3 per quad, uint32.
-vk::StaticBuffer g_quad_ib{};
-std::uint32_t g_quad_cap = 0;  // quads
-
 // Immediate-mode vertices (D58) gathered between glBegin and glEnd.
 struct ImmVertex {
     float pos[3];
@@ -41,41 +25,6 @@ PodVec<ImmVertex> g_imm;
 Geometry g_geo;
 
 constexpr std::uint32_t kAttrMaxOffset = 2047;  // minimum maxVertexInputAttributeOffset (Vulkan 1.1)
-
-[[gnu::noinline]] bool grow_quads(std::uint32_t quads) {
-    std::uint32_t cap = g_quad_cap ? g_quad_cap * 2 : 16384;
-    while (cap < quads) cap *= 2;
-    vk::FrameRing& ring = egl::g.ring;
-    vk::StaticBuffer nb;
-    const vk::StaticWrite w = vk::static_begin(ring, VkDeviceSize(cap) * 6 * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, nb);
-    if (!w.ptr) return false;
-    auto* idx = static_cast<std::uint32_t*>(w.ptr);
-    for (std::uint32_t q = 0; q < cap; ++q) {
-        const std::uint32_t v = q * 4;
-        idx[0] = v;
-        idx[1] = v + 1;
-        idx[2] = v + 2;
-        idx[3] = v;
-        idx[4] = v + 2;
-        idx[5] = v + 3;
-        idx += 6;
-    }
-    vk::static_end(ring, nb, w);
-    if (g_quad_ib.buffer) ring.retire(g_quad_ib.buffer, g_quad_ib.alloc);
-    g_quad_ib = nb;
-    g_quad_cap = cap;
-    return true;
-}
-
-[[gnu::noinline]] void write_matrices(State& s, std::uint64_t serial) {
-    const vk::ArenaAlloc a = egl::g.ring.current().arena.alloc(
-        sizeof(Matrices), vk::core.props.limits.minUniformBufferOffsetAlignment);
-    auto* m = static_cast<Matrices*>(a.ptr);
-    m->modelview = s.modelview[s.modelview_depth];
-    m->projection = s.projection[s.projection_depth];
-    for (int u = 0; u < kUnits; ++u) m->texture[u] = s.unit[u].tex_stack[s.unit[u].tex_depth];
-    g_mat = {&s, serial, a.buffer, a.offset};
-}
 
 // Vertices that form whole primitives (glspec30 2.6.1: incomplete primitives are ignored).
 }  // namespace
@@ -140,40 +89,6 @@ std::uint32_t type_size(GLenum type) {
         case GL_UNSIGNED_SHORT: return 2;
         default: return 4;  // INT, UNSIGNED_INT, FLOAT
     }
-}
-
-const PodVec<DrawPacket>& frame_packets() {
-    if (g_packets_serial != egl::g.ring.serial()) g_packets.clear();
-    return g_packets;
-}
-
-void emit(State& s, const Geometry& g) {
-    const std::uint64_t serial = egl::g.ring.serial();
-    if (g_packets_serial != serial) [[unlikely]] {
-        g_packets.clear();
-        g_packets_serial = serial;
-    }
-    VkBuffer ib = VK_NULL_HANDLE;
-    std::uint32_t index_count = 0;
-    if (g.mode == GL_QUADS) {
-        const std::uint32_t quads = g.count / 4;
-        if (quads > g_quad_cap && !grow_quads(quads)) [[unlikely]] return;
-        ib = g_quad_ib.buffer;
-        index_count = quads * 6;
-    }
-    constexpr std::uint32_t kMatrixBits = kDirtyModelview | kDirtyProjection | kDirtyTexMatrix;
-    if ((s.dirty & kMatrixBits) || g_mat.owner != &s || g_mat.serial != serial) write_matrices(s, serial);
-    DrawPacket& p = g_packets.push_back(DrawPacket{});
-    p.geo = g;
-    p.index_buffer = ib;
-    p.index_count = index_count;
-    std::memcpy(p.color, s.color, sizeof p.color);
-    std::memcpy(p.normal, s.normal, sizeof p.normal);
-    for (int u = 0; u < kUnits; ++u) std::memcpy(p.texcoord[u], s.unit[u].texcoord, sizeof p.texcoord[u]);
-    p.matrices = g_mat.buffer;
-    p.matrices_offset = g_mat.offset;
-    p.dirty = s.dirty;  // D59: what changed since the previous packet; S6 consumes it here
-    s.dirty = 0;
 }
 
 // D54: enabled client arrays are copied verbatim. When every client array lies inside one stride of
@@ -346,11 +261,8 @@ ORIONVK_GL_API void glEnd() {
 
 // Called by objects.cpp.
 void geometry_shutdown() {
-    vk::static_destroy(g_quad_ib);
-    g_quad_cap = 0;
-    g_mat = MatrixCache{};
-    g_packets.reset();
     g_imm.reset();
+    draw_shutdown();
 }
 
 }  // namespace orionvk::gl

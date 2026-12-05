@@ -88,9 +88,15 @@ constexpr GLenum GL_MAX = 0x8008;
 constexpr GLenum GL_FUNC_SUBTRACT = 0x800A;
 constexpr GLenum GL_FUNC_REVERSE_SUBTRACT = 0x800B;
 
+// ---- glClear mask
+constexpr GLbitfield GL_DEPTH_BUFFER_BIT = 0x00000100;
+constexpr GLbitfield GL_COLOR_BUFFER_BIT = 0x00004000;
+
 // ---- logic op
 constexpr GLenum GL_CLEAR = 0x1500;
 constexpr GLenum GL_COPY = 0x1503;
+constexpr GLenum GL_XOR = 0x1506;
+constexpr GLenum GL_OR_REVERSE = 0x150B;
 constexpr GLenum GL_SET = 0x150F;
 
 // ---- faces, polygon, shading

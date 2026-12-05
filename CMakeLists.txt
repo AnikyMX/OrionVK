@@ -65,6 +65,42 @@ add_custom_command(
           ${VK_INC}/vulkan/vulkan_core.h ${VK_INC}/vulkan/vulkan_android.h
   COMMENT "Generating Vulkan dispatch lists from the pinned headers")
 
+# ---- fixed-function shaders (D61): pinned NDK r30 glslc + spirv-val, embedded as uint32 arrays --------
+if(ANDROID)
+  set(ORIONVK_SHADER_TOOLS ${ANDROID_NDK}/shader-tools/linux-x86_64)
+else()
+  set(ORIONVK_SHADER_TOOLS ${ORIONVK_NDK}/shader-tools/linux-x86_64)
+endif()
+set(GLSLC ${ORIONVK_SHADER_TOOLS}/glslc)
+set(SPIRV_VAL ${ORIONVK_SHADER_TOOLS}/spirv-val)
+execute_process(COMMAND ${GLSLC} --version OUTPUT_VARIABLE glslc_version RESULT_VARIABLE glslc_rc)
+if(NOT glslc_rc EQUAL 0 OR NOT glslc_version MATCHES "shaderc v2022\\.3 8045a61b")
+  message(FATAL_ERROR "${GLSLC}: expected NDK r30 glslc (shaderc v2022.3 8045a61b), got: ${glslc_version}")
+endif()
+set(SHADER_DIR ${CMAKE_SOURCE_DIR}/src/shaders)
+set(SPV_DIR ${GEN_DIR}/spv)
+set(SHADER_DEPS ${SHADER_DIR}/ff_common.glsl ${SHADER_DIR}/ff.vert ${SHADER_DIR}/ff.frag
+  ${SHADER_DIR}/clear.vert ${SHADER_DIR}/clear.frag)
+set(GLSLC_FLAGS --target-env=vulkan1.1 -O -Werror)
+add_custom_command(
+  OUTPUT ${GEN_DIR}/ff_spirv.inc
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${SPV_DIR}
+  COMMAND ${GLSLC} ${GLSLC_FLAGS} ${SHADER_DIR}/ff.vert -o ${SPV_DIR}/ff.vert.spv
+  COMMAND ${GLSLC} ${GLSLC_FLAGS} -DWIDE ${SHADER_DIR}/ff.vert -o ${SPV_DIR}/ff_wide.vert.spv
+  COMMAND ${GLSLC} ${GLSLC_FLAGS} ${SHADER_DIR}/ff.frag -o ${SPV_DIR}/ff.frag.spv
+  COMMAND ${SPIRV_VAL} --target-env vulkan1.1 ${SPV_DIR}/ff.vert.spv
+  COMMAND ${SPIRV_VAL} --target-env vulkan1.1 ${SPV_DIR}/ff_wide.vert.spv
+  COMMAND ${GLSLC} ${GLSLC_FLAGS} ${SHADER_DIR}/clear.vert -o ${SPV_DIR}/clear.vert.spv
+  COMMAND ${GLSLC} ${GLSLC_FLAGS} ${SHADER_DIR}/clear.frag -o ${SPV_DIR}/clear.frag.spv
+  COMMAND ${SPIRV_VAL} --target-env vulkan1.1 ${SPV_DIR}/ff.frag.spv
+  COMMAND ${SPIRV_VAL} --target-env vulkan1.1 ${SPV_DIR}/clear.vert.spv
+  COMMAND ${SPIRV_VAL} --target-env vulkan1.1 ${SPV_DIR}/clear.frag.spv
+  COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/embed_spirv.py ${GEN_DIR}/ff_spirv.inc
+          kFfVert=${SPV_DIR}/ff.vert.spv kFfWideVert=${SPV_DIR}/ff_wide.vert.spv kFfFrag=${SPV_DIR}/ff.frag.spv
+          kClearVert=${SPV_DIR}/clear.vert.spv kClearFrag=${SPV_DIR}/clear.frag.spv
+  DEPENDS ${SHADER_DEPS} ${CMAKE_SOURCE_DIR}/tools/embed_spirv.py
+  COMMENT "Compiling fixed-function shaders (glslc + spirv-val)")
+
 # ---- common settings --------------------------------------------------------------------------
 function(orionvk_settings tgt)
   set_target_properties(${tgt} PROPERTIES
@@ -88,13 +124,15 @@ function(orionvk_settings tgt)
   target_compile_options(${tgt} PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
 endfunction()
 
-# GL layer: state (S4) + geometry and shared objects (S5).
+# GL layer: state (S4) + geometry and shared objects (S5) + fixed-function draws (S6).
 set(GL_SOURCES
   src/gl/state.cpp
   src/gl/matrix.cpp
   src/gl/query.cpp
   src/gl/geometry.cpp
-  src/gl/objects.cpp)
+  src/gl/objects.cpp
+  src/gl/ff.cpp
+  src/gl/draw.cpp)
 
 set(VK_CORE_SOURCES
   ${GL_SOURCES}
@@ -106,7 +144,8 @@ set(VK_CORE_SOURCES
   src/vk/frame.cpp
   src/vk/vma.cpp
   src/egl/egl.cpp
-  ${GEN_DIR}/vk_dispatch.inc)
+  ${GEN_DIR}/vk_dispatch.inc
+  ${GEN_DIR}/ff_spirv.inc)
 # VMA is not -Wall -Wextra clean (D17b): its implementation TU is built without warnings.
 set_source_files_properties(src/vk/vma.cpp PROPERTIES COMPILE_OPTIONS "-w;-Wno-error")
 
@@ -151,6 +190,15 @@ else()
   add_test(NAME host_gl_geometry COMMAND host_gl_geometry)
   set_tests_properties(host_gl_geometry PROPERTIES ENVIRONMENT
     "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
+  # S6 (D60-D70): fixed-function draws read back pixel by pixel.
+  add_executable(host_gl_draw tests/host_gl_draw.cpp ${VK_CORE_SOURCES})
+  orionvk_settings(host_gl_draw)
+  target_link_libraries(host_gl_draw PRIVATE dl Threads::Threads)
+  add_test(NAME host_gl_draw COMMAND host_gl_draw)
+  set_tests_properties(host_gl_draw PROPERTIES ENVIRONMENT
+    "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
+  add_test(NAME ff_interface COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/check_ff.py
+           ${CMAKE_SOURCE_DIR} ${ORIONVK_SHADER_TOOLS} ${CMAKE_SOURCE_DIR}/third_party/lwjgl/3.3.3)
   add_test(NAME gl_lists_vs_bytecode COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/gl_lists.py
            ${CMAKE_SOURCE_DIR}/third_party/mc/1.12.2.jar:${CMAKE_SOURCE_DIR}/third_party/mc/realms-1.10.22.jar
            ${CMAKE_SOURCE_DIR}/third_party/lwjgl/3.3.3 ${CMAKE_SOURCE_DIR}/src/gl/objects.cpp

@@ -75,6 +75,17 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 - `tests/host_gl_state.cpp` — test of the GL state layer (D47), CPU only at run time (links the core): enables/errors/dirty bits,
   matrices vs a double reference written from glspec30 2.12.2, light position / eye plane transforms,
   color material, push/pop attrib, queries; `--accepted` / `--defaults` feed the Python checks.
+- `tools/embed_spirv.py <out.inc> name=file.spv ...` — embeds SPIR-V as uint32 arrays (run by CMake after the pinned
+  NDK r30 `glslc` (shaderc v2022.3 8045a61b, version checked at configure) and `spirv-val`, D61).
+- `tools/check_ff.py <repo> <ndk shader-tools> <lwjgl_dir>` — S6 interface cross-check: C++ Push/Xform/Env block
+  offsets = std140 offsets glslc assigns (shaders recompiled without -O so names survive), SpecIds + every
+  specialization bit in `src/shaders/ff_common.glsl` = `src/gl/ff.hpp`, GL compare / logic-op enum order (LWJGL)
+  = VkCompareOp / ff.cpp `kOps[]` (pinned `vulkan_core.h`), Vk values fit their key fields. Runs in `ctest`.
+- `tests/host_gl_draw.cpp` — S6 host test through a real EGL pbuffer on lavapipe + sync validation: every case
+  draws, reads the pbuffer back and compares pixels with values computed from the glspec30 equations (clears and
+  masks, y orientation / viewport, culling, depth / mask / polygon offset, blending, alpha test, fog x3, lighting
+  incl. normalize / rescale / color material / normal arrays, texenv MODULATE / REPLACE / COMBINE, flat quads,
+  logic op native + emulated, lines width 1 / 3 native + emulated, display list + VBO, pre-rotation math, cache).
 - `tests/host_gl_geometry.cpp` — S5 host test through a real EGL pbuffer context on lavapipe + sync
   validation: immediate mode, interleaved / partial / separate client arrays, VBOs mapped and staged (forced
   with `vk::force_staging`), orphaning + retire, display lists, quad indices, matrix snapshots and dirty hook,
@@ -191,6 +202,19 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   incomplete primitives ignored (2.6.1); display lists dereference array pointers at compile time, the list is
   bound to its name at EndList, the commands of 5.5 execute immediately; BindBuffer on an unused name creates
   the object (2.9); 2.9 does not define bindings of a deleted buffer (OrionVK clears them).
+- S6 bytecode facts (`1.12.2.jar`): `glShadeModel` only through `bus.j`: SMOOTH (7425) at 11 sites (`bib.a`, `bir.a`,
+  `bjr.a`, `bkk.a`, `buq.a` x2, `bus$q$1.a` state reset, `buy.a`, `bxd.a`, `bzc.a`, `cbx.a`), FLAT (7424) at 10
+  (`bhz.b`, `bir.a`, `bjr.a`, `bkk.a`, `buq.a` x2, `buy.a`, `bxd.a`, `bzc.a`, `cbx.a`): SMOOTH ... FLAT pairs around
+  gradient draws.
+  `glTexEnvi(COMBINE ...)` only in `caa.a/g` (entity tint: INTERPOLATE / CONSTANT / PRIMARY_COLOR / TEXTURE0-1) and the
+  reset in `bus$q$1.a`. `glLogicOp` only from `bje.c` (GuiTextField selection): `bus$o.n` = OR_REVERSE (5387) with
+  `glColor4f(0, 0, 255, 255)`, TEXTURE_2D off, POSITION-only format. Line widths 1, 2, 3, 4, 6 (`gl_args`).
+- glspec30 semantics used in S6: provoking vertex for flatshading is the last of a line / i+2 of a strip or fan / 4i of
+  a quad (2.19.7, table 2.13); fog distance may be |ze| and f may be per vertex (3.11); depth test disabled also skips
+  depth updates (4.1.6); logic op enabled = blending disabled (4.1.11); Clear honours the color / depth masks and the
+  scissor, not the viewport (4.2.3); aliased line width rounds to the nearest integer, at least 1 (3.5.2); polygon
+  offset o = m x factor + r x units (3.6.5, eq. 3.11); COMBINE INTERPOLATE = Arg0 Arg2 + Arg1 (1 - Arg2) (table 3.26);
+  signed integer normalization is (2c + 1) / (2^b - 1) (table 2.10), Vulkan SNORM is c / (2^(b-1) - 1): < 1/255 apart.
 - `vulkan.h` includes `vulkan_android.h` only under `VK_USE_PLATFORM_ANDROID_KHR`;
   `vkCreateAndroidSurfaceKHR` is **not** in `vulkan_core.h`; it is in `vulkan_android.h`
   (`VK_KHR_ANDROID_SURFACE_SPEC_VERSION 6`).
@@ -309,6 +333,32 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   arena; normal and tex1 come from the current values as packet constants.
 - D59 Matrices reach packets as snapshots written to the frame arena only when a matrix changed since the last
   packet; other fixed-function state is left to S6 through one packet-creation hook carrying the dirty mask.
+  (S6: the snapshot became D62's push constants + Xform block; packets are now a test-only capture.)
+- D60 S6 scope: packets become real draws (render pass, pipelines, vkCmdDraw on the current target) and `glClear` is
+  implemented; until S7 every unit with TEXTURE_2D enabled samples a 1x1 white texture.
+- D61 Shaders: one GLSL vertex + fragment uber-shader pair compiled at build time by the pinned NDK r30 `glslc`
+  (shaderc v2022.3), checked with `spirv-val`, embedded in the .so; features chosen per pipeline by specialization
+  constants. No runtime compiler.
+- D62 Per-draw data: frequently changing values in push constants; large blocks (lights, fog, texenv, texture
+  matrices, ...) written to the frame arena only when dirty and bound as a dynamic-offset UBO.
+- D63 Pipelines: created synchronously on first use of a key; one `VkPipelineCache` with save/load hooks (in memory
+  in S6; the on-disk location is decided in S9).
+- D64 Flat shading: QUADS with FLAT use a second shared index pattern (3,0,1, 3,1,2) so each triangle's first vertex
+  is GL's provoking vertex 4i (glspec30 table 2.13); strips, fans and lines keep the Vulkan first-vertex rule
+  (Debug logs it once).
+- D65 Fog distance = |ze| interpolated from the vertices; f (LINEAR / EXP / EXP2) computed per fragment, clamped
+  to [0, 1] (glspec30 3.11).
+- D66 Dynamic state: viewport, scissor, line width, depth bias; everything else is in the pipeline key.
+- D67 Logic op without the `logicOp` feature: only OR_REVERSE is used (`bje.c`, GuiTextField selection, color
+  (0,0,1,1), no texture); emulated as shader output 1 with blend (ONE_MINUS_DST_COLOR, CONSTANT_COLOR) and blend
+  constant = current color, exact for a uniform binary color; otherwise drawn without logic op (Debug log).
+- D68 Wide lines (no `wideLines`, or width outside `lineWidthRange`): expanded in the vertex shader, one 6-vertex
+  instance per segment reading the same vertex buffer twice with INSTANCE input rate; separate wide-line pipeline.
+- D69 glClear: a clear before the render pass's first draw becomes loadOp CLEAR; later clears use
+  `vkCmdClearAttachments`; with a partial color mask or depth mask off, a full-screen quad with a dedicated
+  pipeline honours the masks.
+- D70 Textures: one descriptor set with 4 combined image samplers (D41), cached by the per-unit (view, sampler)
+  tuple and bound only on change; the dynamic UBO lives in a separate fixed set. S6 has only the white texture.
 
 ## Open decisions (ask before the session that needs them)
 
@@ -342,7 +392,7 @@ Implementing a REAL GL function = adding a strong `extern "C"` definition with t
 | S3 | EGL shim (done) | `src/egl/`: the 20 EGL functions (D29–D39), `egl::default_target` for the GL layer, pbuffer frames; Swapchain `lost`/`take_wait`; FrameRing skips the fence wait after a failed submit. Host-tested (D40); window path unverified until S9 |
 | S4 | GL state decomposition (done) | `src/gl/`: state blocks + dirty bits (D46), enables, client enables, fixed-function state, matrices (D43), push/pop attrib (D44), errors (D42), glGet* (D14, D41, D49); `gl::cur` wired into EGL bind (D45). `tools/gl_args.py` + four Python cross-checks; GL 3.0 spec pinned (D48) |
 | S5 | Geometry (done) | `src/gl/geometry.*` + `objects.cpp`: draw packets (D51), immediate mode (D58), client arrays (D54), VBOs (D55/D56, `src/vk/upload.*`, frame upload command buffer + retire list), display lists (D57), quad index buffer (D53), matrix snapshots + dirty hook (D59); Realms jar pinned (D50), `tools/gl_lists.py`; host-tested on lavapipe |
-| S6 | Fixed-function emulation | Pipeline keys + cache, specialized SPIR-V (alpha test, fog, texenv, lighting, texgen) |
+| S6 | Fixed-function emulation (done) | `src/shaders/` uber-shader (D61) built by NDK glslc; `src/gl/ff.*` pipeline keys / cache / uniform blocks (D62-D68), `src/gl/draw.cpp` render passes, glClear (D69), draw recording, white texture (D60, D70); `tools/check_ff.py`, `tests/host_gl_draw.cpp`. Texgen / texture coordinates unobservable until S7; window pre-rotation unverified until S9 |
 | S7 | Textures & framebuffers | TexImage/SubImage/Copy/Read/GetTexImage, FBO (GL30/ARB/EXT), renderbuffers |
 | S8 | GLSL programs | ARBShaderObjects + GL20 path (D7) |
 | S9 | Recomposition & integration | Zalith plugin packaging (D8), on-device run, profiling, hot-path audit |
