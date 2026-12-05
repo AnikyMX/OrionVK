@@ -39,6 +39,8 @@ enum Dirty : std::uint32_t {
     kDirtyClear = 1u << 14,      // clear color / depth
     kDirtyCurrent = 1u << 15,    // current color / normal / texcoords
     kDirtyClient = 1u << 16,     // client array enables
+    kDirtyTexture = 1u << 17,    // texture bindings (S7; texture object changes go through texture_generation)
+    kDirtyTarget = 1u << 18,     // framebuffer binding (S7)
 };
 
 // Global enables: bit = Cap index.
@@ -122,6 +124,7 @@ struct Unit {
     Mat4 tex_stack[kMatrixDepth];
     int tex_depth;            // index of the top
     float texcoord[4];        // current texture coordinates
+    GLuint texture;           // TEXTURE_2D binding (S7)
 };
 
 // glPushAttrib(ENABLE_BIT | LIGHTING_BIT) record (D44).
@@ -171,6 +174,10 @@ struct State {
     bool in_begin;            // between glBegin and glEnd
     GLenum begin_mode;
     bool compiling;           // between glNewList and glEndList (D57)
+
+    // S7: FRAMEBUFFER (draw + read) and RENDERBUFFER bindings.
+    GLuint framebuffer;
+    GLuint renderbuffer;
 };
 
 // glspec30 initial values (chapter 6 tables, table 2.11, 2.12.1, 2.12.4).

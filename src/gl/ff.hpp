@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "gl/geometry.hpp"
+#include "vk/prerotate.hpp"
 
 namespace orionvk::gl {
 
@@ -90,15 +91,20 @@ enum : std::uint32_t {
     kMiscTopologyShift = 17,   // 3 bits: VkPrimitiveTopology
     kMiscWide = 1u << 20,      // D68 wide-line expansion
     kMiscPassShift = 21,       // 4 bits: render pass class
+    kMiscFrontCW = 1u << 25,   // D73: offscreen target (no y flip): GL's CCW front face is CW in Vulkan
 };
 
-// Render pass classes: (color format, depth format) pairs; pipelines are created against the class's
-// LOAD/LOAD render pass (every pass of a class is compatible).
+// Render pass classes: (color format, depth format) pairs, depth VK_FORMAT_UNDEFINED = no depth attachment;
+// pipelines are created against one render pass of the class (every pass of a class is compatible: layouts and
+// load / store ops do not matter for compatibility).
 inline constexpr std::uint32_t kMaxPassClasses = 16;
 std::uint32_t pass_class(VkFormat color, VkFormat depth);  // kMaxPassClasses: table full
-// Render pass for a class with the given load ops (cached). color_load: VK_ATTACHMENT_LOAD_OP_LOAD keeps the
-// contents (initial layout COLOR_ATTACHMENT_OPTIMAL), CLEAR / DONT_CARE start from UNDEFINED.
-VkRenderPass render_pass(std::uint32_t cls, VkAttachmentLoadOp color_load, VkAttachmentLoadOp depth_load);
+// Render pass for a class (cached). Default framebuffer: color rests in COLOR_ATTACHMENT_OPTIMAL, depth is never
+// stored (D28). Offscreen (FBO, S7): color rests in SHADER_READ_ONLY_OPTIMAL, depth in
+// DEPTH_STENCIL_ATTACHMENT_OPTIMAL and is stored when depth_store (D74). LOAD keeps the contents; CLEAR /
+// DONT_CARE start from UNDEFINED.
+VkRenderPass render_pass(std::uint32_t cls, bool offscreen, bool depth_store, VkAttachmentLoadOp color_load,
+                         VkAttachmentLoadOp depth_load);
 
 // Shared Vulkan objects of the fixed-function path (created on first use).
 struct FfObjects {
@@ -133,6 +139,9 @@ void key_logic_emulation(const State& s, PipelineKey& k);
 // Block writers.
 void write_push(const State& s, PushBlock& p);
 void write_xform(const State& s, const float rot[4], XformBlock& x);
+// The 2x2 write_xform takes for a target: default framebuffer = pre-rotation (D20) x y flip, offscreen = identity
+// (D73).
+void target_matrix(vk::Rotation r, bool flip, float out[4]);
 void write_env(const State& s, EnvBlock& e);
 
 // Test hooks: pretend the device lacks the feature (D67 / D68 paths).

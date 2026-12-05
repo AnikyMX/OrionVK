@@ -66,6 +66,13 @@ const PodVec<DrawPacket>& frame_packets();
 void frame_end();
 void end_pass();
 void draw_shutdown();
+// S7 (draw.cpp). frame_transfer_cmd: the frame command buffer outside any render pass, for transfers in recording
+// order (pending clears are applied first); VK_NULL_HANDLE without a frame. target_changing: the framebuffer binding
+// or an attachment of the bound framebuffer is about to change (pending clears run, the pass ends). after_flush:
+// the frame continues in a new command buffer (D76), every binding is recorded again.
+VkCommandBuffer frame_transfer_cmd();
+void target_changing();
+void after_flush();
 
 // Shared object namespace (D36): buffers + display lists + the quad index buffer. Called by EGL before
 // the Vulkan core goes away (eglTerminate); frees everything and forgets every name.

@@ -1,14 +1,16 @@
-// S6 draw recording: geometry from S5 becomes Vulkan draws on the current draw surface's default framebuffer.
-// One render pass per target per frame, begun lazily at the first draw or clear (D69: a clear before it becomes
-// loadOp CLEAR); pipelines from the key cache (ff.cpp, D63); uniform blocks written only when their state is
+// S6 draw recording: geometry from S5 becomes Vulkan draws on the current target: the draw surface's default
+// framebuffer or the bound framebuffer object (S7, D73). A render pass is begun lazily at the first draw or clear
+// on a target (D69: a clear before it becomes loadOp CLEAR) and ends when the target changes or a transfer needs
+// the command buffer; pipelines from the key cache (ff.cpp, D63); uniform blocks written only when their state is
 // dirty (D62); dynamic viewport / scissor / line width / depth bias (D66); quads through shared index buffers
-// (D53, D64); wide lines expanded in the vertex shader (D68); until S7 every texture unit samples a 1x1 white
-// image (D60, D70).
+// (D53, D64); wide lines expanded in the vertex shader (D68); textures through the descriptor cache (D70,
+// texture.cpp).
 #include <cstring>
 
 #include "egl/egl.hpp"
 #include "gl/entry.hpp"
 #include "gl/ff.hpp"
+#include "gl/framebuffer.hpp"
 #include "vk/upload.hpp"
 
 namespace orionvk::gl {
@@ -18,7 +20,8 @@ bool capture_packets = false;
 namespace {
 
 constexpr std::uint32_t kStateBits = kDirtyEnable | kDirtyBlend | kDirtyDepth | kDirtyRaster | kDirtyAlpha |
-                                     kDirtyShade | kDirtyFog | kDirtyLighting | kDirtyTexEnv | kDirtyTexGen;
+                                     kDirtyShade | kDirtyFog | kDirtyLighting | kDirtyTexEnv | kDirtyTexGen |
+                                     kDirtyTexture;
 constexpr std::uint32_t kXformBits = kDirtyProjection | kDirtyTexMatrix | kDirtyViewport | kDirtyRaster;
 constexpr std::uint32_t kEnvBits = kDirtyLighting | kDirtyFog | kDirtyTexEnv | kDirtyTexGen;
 constexpr std::uint32_t kPushBits = kDirtyModelview | kDirtyCurrent | kDirtyAlpha;
@@ -38,13 +41,16 @@ struct Rec {
     std::uint32_t force;   // dirty bits to treat as set (new frame / context / pass)
     bool in_pass;
     std::uint32_t pending;  // kPending* clears waiting for the pass to begin
+    GLuint pending_fbo;     // target the pending clears belong to
     float clear_color[4];
     float clear_depth;
     // Target of the open pass.
     VkExtent2D physical;
     vk::Rotation rotation;
     std::uint32_t cls;
-    float rot[4];
+    bool flip;              // default framebuffer (D73)
+    bool has_depth;
+    float rot[4];           // target 2x2 for write_xform: pre-rotation x y flip, or identity
     // Bound state.
     PipelineKey kstate;    // state part of the key (key_state), valid unless `force & kStateBits`
     PipelineKey key;       // full key of the bound pipeline
@@ -56,21 +62,15 @@ struct Rec {
     std::uint32_t xf_off, env_off;
     VkDescriptorSet ubo_set;
     VkBuffer set_xf, set_env;  // buffers ubo_set describes
-    bool ubo_bound, tex_bound, push_valid;
+    bool ubo_bound, push_valid;
+    VkDescriptorSet tex_set;   // bound texture set (set 1)
+    std::uint32_t tex_gen;     // texture_generation the texture bits were computed at
     float tex23[8];
 };
 
 Rec g_rec{};
 Slot g_slots[vk::kFramesInFlight]{};
 bool g_ready = false;
-
-// White texture + its descriptor set (D60, D70).
-VkImage g_white = VK_NULL_HANDLE;
-VmaAllocation g_white_mem = VK_NULL_HANDLE;
-VkImageView g_white_view = VK_NULL_HANDLE;
-VkSampler g_sampler = VK_NULL_HANDLE;
-VkDescriptorPool g_tex_pool = VK_NULL_HANDLE;
-VkDescriptorSet g_tex_set = VK_NULL_HANDLE;
 
 // Shared quad index buffers (D53): [0] 0,1,2, 0,2,3 (smooth), [1] 3,0,1, 3,1,2 (D64: FLAT, first vertex = 4i).
 vk::StaticBuffer g_quad_ib[2]{};
@@ -130,72 +130,6 @@ std::uint32_t g_ubo_offs[2];
     pi.pPoolSizes = &ps;
     for (Slot& sl : g_slots)
         if (vk::vkd.vkCreateDescriptorPool(dev, &pi, nullptr, &sl.pool) != VK_SUCCESS) return false;
-    // White 1x1 texture, cleared in the frame's upload command buffer.
-    VkImageCreateInfo ii{};
-    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ii.imageType = VK_IMAGE_TYPE_2D;
-    ii.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ii.extent = {1, 1, 1};
-    ii.mipLevels = ii.arrayLayers = 1;
-    ii.samples = VK_SAMPLE_COUNT_1_BIT;
-    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    VmaAllocationCreateInfo ai{};
-    ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-    if (vmaCreateImage(vk::core.vma, &ii, &ai, &g_white, &g_white_mem, nullptr) != VK_SUCCESS) return false;
-    VkImageViewCreateInfo vi{};
-    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vi.image = g_white;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = VK_FORMAT_R8G8B8A8_UNORM;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (vk::vkd.vkCreateImageView(dev, &vi, nullptr, &g_white_view) != VK_SUCCESS) return false;
-    VkSamplerCreateInfo si{};
-    si.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    si.magFilter = si.minFilter = VK_FILTER_NEAREST;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-    if (vk::vkd.vkCreateSampler(dev, &si, nullptr, &g_sampler) != VK_SUCCESS) return false;
-    VkCommandBuffer up = egl::g.ring.upload_cmd();
-    VkImageMemoryBarrier b{};
-    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = g_white;
-    b.subresourceRange = vi.subresourceRange;
-    vk::vkd.vkCmdPipelineBarrier(up, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
-                                 0, nullptr, 1, &b);
-    VkClearColorValue white{};
-    white.float32[0] = white.float32[1] = white.float32[2] = white.float32[3] = 1.f;
-    vk::vkd.vkCmdClearColorImage(up, g_white, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &white, 1, &b.subresourceRange);
-    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    vk::vkd.vkCmdPipelineBarrier(up, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
-                                 nullptr, 0, nullptr, 1, &b);
-    // Texture set (D70): one set per (view, sampler) tuple; S6 has only the white one.
-    VkDescriptorPoolSize ts{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kUnits};
-    pi.maxSets = 1;
-    pi.pPoolSizes = &ts;
-    if (vk::vkd.vkCreateDescriptorPool(dev, &pi, nullptr, &g_tex_pool) != VK_SUCCESS) return false;
-    VkDescriptorSetAllocateInfo da{};
-    da.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    da.descriptorPool = g_tex_pool;
-    da.descriptorSetCount = 1;
-    da.pSetLayouts = &ff.tex_layout;
-    if (vk::vkd.vkAllocateDescriptorSets(dev, &da, &g_tex_set) != VK_SUCCESS) return false;
-    VkDescriptorImageInfo img[kUnits];
-    for (VkDescriptorImageInfo& i : img) i = {g_sampler, g_white_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w{};
-    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    w.dstSet = g_tex_set;
-    w.descriptorCount = kUnits;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = img;
-    vk::vkd.vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
     g_ready = true;
     return true;
 }
@@ -230,17 +164,42 @@ bool sync_frame() {
     return true;
 }
 
-[[gnu::noinline]] bool begin_pass() {
+// The target of framebuffer binding `fbo` (0: the draw surface's default framebuffer).
+bool target_of(GLuint fbo, Target& t) {
+    if (fbo) {
+        GLenum status;
+        return fbo_target(fbo, t, &status);
+    }
+    egl::DefaultTarget d{};
+    if (!egl::default_target(egl::g.draw, d)) return false;
+    t = Target{};
+    t.color = d.image;
+    t.color_view = d.view;
+    t.depth_view = d.depth->view;
+    t.color_format = d.format;
+    t.depth_format = vk::core.depth_format;
+    t.physical = d.physical;
+    t.rotation = d.rotation;
+    t.layout = d.layout;
+    return true;
+}
+
+[[gnu::noinline]] bool begin_pass(GLuint fbo) {
     Rec& r = g_rec;
-    egl::DefaultTarget t{};
-    if (!egl::default_target(egl::g.draw, t)) return false;
-    const std::uint32_t cls = pass_class(t.format, vk::core.depth_format);
+    Target t{};
+    if (!target_of(fbo, t)) {
+        // glspec30 4.4.4: rendering to an incomplete framebuffer object.
+        if (fbo && r.ctx) set_error(*const_cast<State*>(r.ctx), GL_INVALID_FRAMEBUFFER_OPERATION, "draw");
+        return false;
+    }
+    const std::uint32_t cls = pass_class(t.color_format, t.depth_format);
     if (cls == kMaxPassClasses) return false;
     const VkCommandBuffer cmd = egl::g.ring.current().cmd;
     VkAttachmentLoadOp color_load = VK_ATTACHMENT_LOAD_OP_LOAD;
     if (r.pending & kPendingColor) color_load = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    else if (*t.layout == VK_IMAGE_LAYOUT_UNDEFINED) color_load = VK_ATTACHMENT_LOAD_OP_DONT_CARE;  // no contents yet
-    if (color_load == VK_ATTACHMENT_LOAD_OP_LOAD && *t.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+    else if (!t.offscreen && *t.layout == VK_IMAGE_LAYOUT_UNDEFINED) color_load = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    if (!t.offscreen && color_load == VK_ATTACHMENT_LOAD_OP_LOAD &&
+        *t.layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
         VkImageMemoryBarrier b{};  // e.g. after a transfer read-back
         b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -248,27 +207,42 @@ bool sync_frame() {
         b.oldLayout = *t.layout;
         b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = t.image;
+        b.image = t.color;
         b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vk::vkd.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     }
-    const VkAttachmentLoadOp depth_load =
+    VkAttachmentLoadOp depth_load =
         (r.pending & kPendingDepth) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    const VkRenderPass rp = render_pass(cls, color_load, depth_load);
+    bool depth_store = false;
+    if (t.offscreen && t.depth_view) {
+        // D74: a pass that does not clear the depth needs what the last pass left; from now on it is stored.
+        if (depth_load != VK_ATTACHMENT_LOAD_OP_CLEAR) {
+            t.fbo->depth_store = true;
+            depth_load = VK_ATTACHMENT_LOAD_OP_LOAD;
+        }
+        depth_store = t.fbo->depth_store;
+    }
+    const VkRenderPass rp = render_pass(cls, t.offscreen, depth_store, color_load, depth_load);
     if (!rp) return false;
-    const VkImageView views[2] = {t.view, t.depth->view};
-    VkFramebufferCreateInfo fi{};
-    fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    fi.renderPass = rp;
-    fi.attachmentCount = 2;
-    fi.pAttachments = views;
-    fi.width = t.physical.width;
-    fi.height = t.physical.height;
-    fi.layers = 1;
     VkFramebuffer fb = VK_NULL_HANDLE;
-    if (vk::vkd.vkCreateFramebuffer(vk::core.device, &fi, nullptr, &fb) != VK_SUCCESS) return false;
-    g_slots[egl::g.ring.index()].framebuffers.push_back(fb);
+    if (t.offscreen) {
+        fb = fbo_framebuffer(*t.fbo, t, rp);
+        t.tex->used_serial = egl::g.ring.serial();  // later uploads to it stay in recording order (D72)
+    } else {
+        const VkImageView views[2] = {t.color_view, t.depth_view};
+        VkFramebufferCreateInfo fi{};
+        fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fi.renderPass = rp;
+        fi.attachmentCount = 2;
+        fi.pAttachments = views;
+        fi.width = t.physical.width;
+        fi.height = t.physical.height;
+        fi.layers = 1;
+        if (vk::vkd.vkCreateFramebuffer(vk::core.device, &fi, nullptr, &fb) != VK_SUCCESS) fb = VK_NULL_HANDLE;
+        if (fb) g_slots[egl::g.ring.index()].framebuffers.push_back(fb);
+    }
+    if (!fb) return false;
     VkClearValue cv[2]{};
     std::memcpy(cv[0].color.float32, r.clear_color, 16);
     cv[1].depthStencil.depth = r.clear_depth;
@@ -277,10 +251,10 @@ bool sync_frame() {
     bi.renderPass = rp;
     bi.framebuffer = fb;
     bi.renderArea.extent = t.physical;
-    bi.clearValueCount = 2;
+    bi.clearValueCount = t.depth_view ? 2 : 1;
     bi.pClearValues = cv;
     vk::vkd.vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
-    *t.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    if (!t.offscreen) *t.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     const VkRect2D scissor{{0, 0}, t.physical};  // no scissor entry point: the test is always disabled
     vk::vkd.vkCmdSetScissor(cmd, 0, 1, &scissor);
     r.in_pass = true;
@@ -288,9 +262,14 @@ bool sync_frame() {
     r.physical = t.physical;
     r.rotation = t.rotation;
     r.cls = cls;
-    const vk::ClipRotation cr = vk::clip_rotation(t.rotation);
-    std::memcpy(r.rot, cr.m, sizeof r.rot);
+    r.flip = !t.offscreen;
+    r.has_depth = t.depth_view != VK_NULL_HANDLE;
+    target_matrix(t.rotation, r.flip, r.rot);
     r.force |= kDirtyViewport | kXformBits;  // viewport and the Xform block depend on the target
+    // A new pass: the bound pipeline must match its class / front face; dynamic state is per command buffer
+    // and survives, but rebinding after a pass change keeps the logic simple.
+    r.pipeline = VK_NULL_HANDLE;
+    std::memset(&r.key, 0, sizeof r.key);
     return true;
 }
 
@@ -300,7 +279,8 @@ bool sync_frame() {
     const GLint* v = s.viewport;
     if (v[2] <= 0 || v[3] <= 0) return false;
     const std::uint32_t lh = vk::swaps_axes(r.rotation) ? r.physical.width : r.physical.height;
-    const vk::Rect l{v[0], std::int32_t(lh) - v[1] - v[3], std::uint32_t(v[2]), std::uint32_t(v[3])};
+    // Offscreen targets keep GL's row order (D73): window y is the image row.
+    const vk::Rect l{v[0], r.flip ? std::int32_t(lh) - v[1] - v[3] : v[1], std::uint32_t(v[2]), std::uint32_t(v[3])};
     const vk::Rect p = vk::to_physical(r.rotation, l, r.physical);
     const VkViewport vp{float(p.x), float(p.y), float(p.w), float(p.h), 0.f, 1.f};
     vk::vkd.vkCmdSetViewport(egl::g.ring.current().cmd, 0, 1, &vp);
@@ -392,7 +372,11 @@ void emit(State& s, const Geometry& g) {
         r.ctx = &s;
         r.force = ~0u;
     }
-    if (!r.in_pass && !begin_pass()) [[unlikely]] return;
+    if (!r.in_pass && !begin_pass(s.framebuffer)) [[unlikely]] return;
+    if (r.tex_gen != texture_generation) [[unlikely]] {  // a texture object changed (image, completeness, sampler)
+        r.tex_gen = texture_generation;
+        r.force |= kDirtyTexture;
+    }
     const std::uint32_t d = s.dirty | r.force;
     const VkCommandBuffer cmd = egl::g.ring.current().cmd;
     if (d & kDirtyViewport) {
@@ -413,7 +397,7 @@ void emit(State& s, const Geometry& g) {
     std::memcpy(&k, &r.kstate, sizeof k);
     const bool wide = wide_needed(s, g.mode);
     if (!key_geometry(s, g, wide, k)) return;
-    k.misc |= r.cls << kMiscPassShift;
+    k.misc |= r.cls << kMiscPassShift | (r.flip ? 0u : kMiscFrontCW);
     if ((s.enables & (1u << kCapColorLogicOp)) && (!vk::core.features.logic_op || force_no_logic_op)) [[unlikely]]
         key_logic_emulation(s, k);
     if (std::memcmp(&k, &r.key, sizeof k) != 0 || !r.pipeline) {
@@ -463,9 +447,13 @@ void emit(State& s, const Geometry& g) {
                                         g_ubo_offs);
         r.ubo_bound = true;
     }
-    if (!r.tex_bound) {
-        vk::vkd.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ff.layout, 1, 1, &g_tex_set, 0, nullptr);
-        r.tex_bound = true;
+    if (d & kDirtyTexture) {
+        const VkDescriptorSet ts = texture_set(s);
+        if (!ts) return;
+        if (ts != r.tex_set) {
+            vk::vkd.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ff.layout, 1, 1, &ts, 0, nullptr);
+            r.tex_set = ts;
+        }
     }
     if ((d & kPushBits) || !r.push_valid) {
         write_push(s, g_push);
@@ -524,9 +512,39 @@ void end_pass() {
 
 void frame_end() {
     Rec& r = g_rec;
+    if (g_ready && r.serial == egl::g.ring.serial() && egl::g.frame_open) {
+        if (r.pending && !r.in_pass) begin_pass(r.pending_fbo);  // a clear with nothing drawn after it
+        end_pass();
+    }
+    textures_before_submit();
+}
+
+void target_changing() {
+    Rec& r = g_rec;
     if (!g_ready || r.serial != egl::g.ring.serial() || !egl::g.frame_open) return;
-    if (r.pending && !r.in_pass) begin_pass();  // a clear with nothing drawn after it
+    if (r.pending && !r.in_pass) begin_pass(r.pending_fbo);
+    r.pending = 0;
     end_pass();
+}
+
+VkCommandBuffer frame_transfer_cmd() {
+    if (!sync_frame()) return VK_NULL_HANDLE;
+    target_changing();
+    return egl::g.ring.current().cmd;
+}
+
+void after_flush() {
+    // Same frame (serial), new command buffer: nothing is bound any more; descriptor sets stay valid.
+    Rec& r = g_rec;
+    r.in_pass = false;
+    r.pipeline = VK_NULL_HANDLE;
+    std::memset(&r.key, 0, sizeof r.key);
+    r.index_buffer = VK_NULL_HANDLE;
+    r.ubo_bound = false;
+    r.push_valid = false;
+    r.line_width_set = false;
+    r.tex_set = VK_NULL_HANDLE;
+    r.force = ~0u;
 }
 
 void draw_shutdown() {
@@ -538,19 +556,11 @@ void draw_shutdown() {
             if (sl.pool) vk::vkd.vkDestroyDescriptorPool(dev, sl.pool, nullptr);
             sl.pool = VK_NULL_HANDLE;
         }
-        if (g_tex_pool) vk::vkd.vkDestroyDescriptorPool(dev, g_tex_pool, nullptr);
-        if (g_sampler) vk::vkd.vkDestroySampler(dev, g_sampler, nullptr);
-        if (g_white_view) vk::vkd.vkDestroyImageView(dev, g_white_view, nullptr);
-        if (g_white) vmaDestroyImage(vk::core.vma, g_white, g_white_mem);
         for (vk::StaticBuffer& b : g_quad_ib) vk::static_destroy(b);
-        ff_shutdown();
     }
-    g_tex_pool = VK_NULL_HANDLE;
-    g_tex_set = VK_NULL_HANDLE;
-    g_sampler = VK_NULL_HANDLE;
-    g_white_view = VK_NULL_HANDLE;
-    g_white = VK_NULL_HANDLE;
-    g_white_mem = VK_NULL_HANDLE;
+    framebuffers_shutdown();
+    textures_shutdown();
+    if (dev) ff_shutdown();
     g_quad_cap = 0;
     g_ready = false;
     g_rec = Rec{};
@@ -571,6 +581,7 @@ ORIONVK_GL_API void glClear(GLbitfield mask) {
     const float* c = s.clear_color;
     const bool quad = color && cmask != 0xF;
     if (!r.in_pass) {
+        r.pending_fbo = s.framebuffer;  // a binding change applies pending clears first (target_changing)
         if (color && !quad) {
             r.pending |= kPendingColor;
             std::memcpy(r.clear_color, c, sizeof r.clear_color);
@@ -579,7 +590,7 @@ ORIONVK_GL_API void glClear(GLbitfield mask) {
             r.pending |= kPendingDepth;
             r.clear_depth = float(s.clear_depth);
         }
-        if (quad && begin_pass()) clear_quad(cmask, c);
+        if (quad && begin_pass(s.framebuffer)) clear_quad(cmask, c);
         return;
     }
     VkClearAttachment at[2]{};
@@ -590,7 +601,7 @@ ORIONVK_GL_API void glClear(GLbitfield mask) {
         std::memcpy(at[n].clearValue.color.float32, c, 16);
         ++n;
     }
-    if (depth) {
+    if (depth && r.has_depth) {
         at[n].aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
         at[n].clearValue.depthStencil.depth = float(s.clear_depth);
         ++n;

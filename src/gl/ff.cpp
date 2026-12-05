@@ -8,6 +8,7 @@
 #include "core/podvec.hpp"
 #include "ff_spirv.inc"
 #include "gl/entry.hpp"
+#include "gl/texture.hpp"
 #include "vk/core.hpp"
 
 namespace orionvk::gl {
@@ -21,12 +22,16 @@ namespace {
 // ---- render pass classes ------------------------------------------------------------------------
 struct PassClass {
     VkFormat color, depth;
-    VkRenderPass rp[3][3];  // [color load][depth load] (VkAttachmentLoadOp 0..2)
+    VkRenderPass rp[2][2][3][3];  // [offscreen][depth store][color load][depth load] (VkAttachmentLoadOp 0..2)
 };
 PassClass g_classes[kMaxPassClasses];
 std::uint32_t g_n_classes = 0;
 
-VkRenderPass create_render_pass(const PassClass& c, VkAttachmentLoadOp color_load, VkAttachmentLoadOp depth_load) {
+VkRenderPass create_render_pass(const PassClass& c, bool offscreen, bool depth_store, VkAttachmentLoadOp color_load,
+                                VkAttachmentLoadOp depth_load) {
+    const VkImageLayout color_rest =
+        offscreen ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    const bool has_depth = c.depth != VK_FORMAT_UNDEFINED;
     VkAttachmentDescription a[2]{};
     a[0].format = c.color;
     a[0].samples = VK_SAMPLE_COUNT_1_BIT;
@@ -34,17 +39,19 @@ VkRenderPass create_render_pass(const PassClass& c, VkAttachmentLoadOp color_loa
     a[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     a[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     a[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    a[0].initialLayout =
-        color_load == VK_ATTACHMENT_LOAD_OP_LOAD ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-    a[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    a[0].initialLayout = color_load == VK_ATTACHMENT_LOAD_OP_LOAD ? color_rest : VK_IMAGE_LAYOUT_UNDEFINED;
+    a[0].finalLayout = color_rest;
     // D28: the default depth is transient; it is never stored, so every pass starts it cleared or undefined.
+    // D74: an FBO depth renderbuffer is stored once its framebuffer needed it.
     a[1].format = c.depth;
     a[1].samples = VK_SAMPLE_COUNT_1_BIT;
     a[1].loadOp = depth_load;
-    a[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    a[1].storeOp = offscreen && depth_store ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
     a[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     a[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    a[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    a[1].initialLayout = offscreen && depth_load == VK_ATTACHMENT_LOAD_OP_LOAD
+                             ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                             : VK_IMAGE_LAYOUT_UNDEFINED;
     a[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     const VkAttachmentReference cref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     const VkAttachmentReference dref{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
@@ -52,24 +59,39 @@ VkRenderPass create_render_pass(const PassClass& c, VkAttachmentLoadOp color_loa
     sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     sp.colorAttachmentCount = 1;
     sp.pColorAttachments = &cref;
-    sp.pDepthStencilAttachment = &dref;
-    // Earlier passes on the same attachments (and the swapchain acquire wait, issued at color output).
-    VkSubpassDependency dep{};
-    dep.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dep.dstSubpass = 0;
-    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-    dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    sp.pDepthStencilAttachment = has_depth ? &dref : nullptr;
+    // In: earlier passes on the same attachments, the swapchain acquire wait (issued at color output), texture
+    // reads / transfers of an FBO color image. Out: later sampling / transfers of what this pass wrote.
+    constexpr VkPipelineStageFlags kOther = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    constexpr VkPipelineStageFlags kAttach = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkAccessFlags kAttachAccess = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    VkSubpassDependency dep[2]{};
+    dep[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    dep[0].dstSubpass = 0;
+    dep[0].srcStageMask = kAttach | kOther;
+    dep[0].dstStageMask = kAttach;
+    dep[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                           VK_ACCESS_TRANSFER_WRITE_BIT;
+    dep[0].dstAccessMask = kAttachAccess;
+    dep[1].srcSubpass = 0;
+    dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    dep[1].srcStageMask = kAttach;
+    dep[1].dstStageMask = kAttach | kOther;
+    dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dep[1].dstAccessMask = kAttachAccess | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+                           VK_ACCESS_TRANSFER_WRITE_BIT;
     VkRenderPassCreateInfo ci{};
     ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    ci.attachmentCount = 2;
+    ci.attachmentCount = has_depth ? 2 : 1;
     ci.pAttachments = a;
     ci.subpassCount = 1;
     ci.pSubpasses = &sp;
-    ci.dependencyCount = 1;
-    ci.pDependencies = &dep;
+    ci.dependencyCount = 2;
+    ci.pDependencies = dep;
     VkRenderPass rp = VK_NULL_HANDLE;
     if (vk::vkd.vkCreateRenderPass(vk::core.device, &ci, nullptr, &rp) != VK_SUCCESS) ORIONVK_LOGE("vkCreateRenderPass failed");
     return rp;
@@ -158,9 +180,10 @@ std::size_t g_seed_size = 0;
     rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = (k.misc >> kMiscCullShift) & 3;
-    // GL's front face is CCW in window coordinates (y up). The y flip in the projection (write_xform) keeps
-    // the image upright in Vulkan's y-down framebuffer, which also keeps the on-screen winding: CCW.
-    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    // GL's front face is CCW in window coordinates (y up). On the default framebuffer the y flip in the projection
+    // (write_xform) mirrors y once more, so the winding Vulkan sees is CCW too; offscreen targets are not flipped
+    // (D73), so GL's CCW is Vulkan's CW there.
+    rs.frontFace = (k.misc & kMiscFrontCW) ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.depthBiasEnable = (k.misc & kMiscDepthBias) ? VK_TRUE : VK_FALSE;
     rs.lineWidth = 1.f;
     VkPipelineMultisampleStateCreateInfo ms{};
@@ -206,7 +229,7 @@ std::size_t g_seed_size = 0;
     ci.pColorBlendState = &cb;
     ci.pDynamicState = &dy;
     ci.layout = ff.layout;
-    ci.renderPass = render_pass((k.misc >> kMiscPassShift) & 15, VK_ATTACHMENT_LOAD_OP_LOAD,
+    ci.renderPass = render_pass((k.misc >> kMiscPassShift) & 15, false, false, VK_ATTACHMENT_LOAD_OP_LOAD,
                                 VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     VkPipeline p = VK_NULL_HANDLE;
     const VkResult r = vk::vkd.vkCreateGraphicsPipelines(vk::core.device, ff.cache, 1, &ci, nullptr, &p);
@@ -369,7 +392,10 @@ bool vertex_format_ok(VkFormat f) {
 }
 
 bool cap_on(const State& s, int c) { return s.enables & (1u << c); }
-bool unit_on(const State& s, int u) { return s.unit[u].enables & kUnitTexture2D; }
+// A unit textures only with a complete texture bound (glspec30 3.9.14; S7).
+bool unit_on(const State& s, int u) {
+    return (s.unit[u].enables & kUnitTexture2D) && texture_usable(s.unit[u].texture);
+}
 
 }  // namespace
 
@@ -382,10 +408,11 @@ std::uint32_t pass_class(VkFormat color, VkFormat depth) {
     return g_n_classes++;
 }
 
-VkRenderPass render_pass(std::uint32_t cls, VkAttachmentLoadOp color_load, VkAttachmentLoadOp depth_load) {
+VkRenderPass render_pass(std::uint32_t cls, bool offscreen, bool depth_store, VkAttachmentLoadOp color_load,
+                         VkAttachmentLoadOp depth_load) {
     PassClass& c = g_classes[cls];
-    VkRenderPass& rp = c.rp[color_load][depth_load];
-    if (!rp) [[unlikely]] rp = create_render_pass(c, color_load, depth_load);
+    VkRenderPass& rp = c.rp[offscreen][depth_store][color_load][depth_load];
+    if (!rp) [[unlikely]] rp = create_render_pass(c, offscreen, depth_store, color_load, depth_load);
     return rp;
 }
 
@@ -455,9 +482,11 @@ void ff_shutdown() {
             if (p) vk::vkd.vkDestroyPipeline(dev, p, nullptr);
             p = VK_NULL_HANDLE;
         }
-        for (auto& row : g_classes[c].rp)
-            for (VkRenderPass& rp : row)
-                if (rp) vk::vkd.vkDestroyRenderPass(dev, rp, nullptr);
+        for (auto& a : g_classes[c].rp)
+            for (auto& b : a)
+                for (auto& row : b)
+                    for (VkRenderPass& rp : row)
+                        if (rp) vk::vkd.vkDestroyRenderPass(dev, rp, nullptr);
     }
     g_n_classes = 0;
     if (ff.cache) vk::vkd.vkDestroyPipelineCache(dev, ff.cache, nullptr);
@@ -557,7 +586,7 @@ VkPipeline clear_pipeline(std::uint32_t cls, std::uint32_t color_mask) {
     ci.pColorBlendState = &cb;
     ci.pDynamicState = &dy;
     ci.layout = ff.layout;
-    ci.renderPass = render_pass(cls, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    ci.renderPass = render_pass(cls, false, false, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     if (vk::vkd.vkCreateGraphicsPipelines(vk::core.device, ff.cache, 1, &ci, nullptr, &p) != VK_SUCCESS) {
         ORIONVK_LOGE("clear pipeline creation failed");
         p = VK_NULL_HANDLE;
@@ -711,14 +740,15 @@ void write_push(const State& s, PushBlock& p) {
 }
 
 void write_xform(const State& s, const float rot[4], XformBlock& x) {
-    // proj = C * P, with C applied after the GL projection: z' = (z + w) / 2 (GL [-1, 1] -> Vulkan [0, 1]),
-    // y' = -y (GL window y up -> Vulkan framebuffer y down), then the pre-rotation 2x2 (D20) on (x, y'). Column by
-    // column, no temporary matrix (no stack array on the draw path).
+    // proj = C * P, with C applied after the GL projection: z' = (z + w) / 2 (GL [-1, 1] -> Vulkan [0, 1]) and
+    // (x, y) through the target's 2x2 `rot`: on the default framebuffer the pre-rotation (D20) times the y flip
+    // (GL window y up -> Vulkan framebuffer y down), on an offscreen target the identity (D73). Column by column,
+    // no temporary matrix (no stack array on the draw path).
     const float* p = s.projection[s.projection_depth].m;
     for (int j = 0; j < 4; ++j) {
         const float px = p[j * 4], py = p[j * 4 + 1], pz = p[j * 4 + 2], pw = p[j * 4 + 3];
-        x.proj[j * 4 + 0] = rot[0] * px - rot[1] * py;
-        x.proj[j * 4 + 1] = rot[2] * px - rot[3] * py;
+        x.proj[j * 4 + 0] = rot[0] * px + rot[1] * py;
+        x.proj[j * 4 + 1] = rot[2] * px + rot[3] * py;
         x.proj[j * 4 + 2] = 0.5f * pz + 0.5f * pw;
         x.proj[j * 4 + 3] = pw;
     }
@@ -733,6 +763,19 @@ void write_xform(const State& s, const float rot[4], XformBlock& x) {
     x.vp[1] = float(s.viewport[3]);
     x.vp[2] = w;
     x.vp[3] = 0.f;
+}
+
+void target_matrix(vk::Rotation r, bool flip, float out[4]) {
+    if (!flip) {
+        out[0] = out[3] = 1.f;
+        out[1] = out[2] = 0.f;
+        return;
+    }
+    const vk::ClipRotation cr = vk::clip_rotation(r);  // R * diag(1, -1)
+    out[0] = cr.m[0];
+    out[1] = -cr.m[1];
+    out[2] = cr.m[2];
+    out[3] = -cr.m[3];
 }
 
 void write_env(const State& s, EnvBlock& e) {

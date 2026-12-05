@@ -97,3 +97,7 @@ vkCmdSetDepthBias
 vkCmdDraw
 vkCmdDrawIndexed
 vkCmdClearAttachments
+# S7 textures / framebuffers
+vkCmdCopyBufferToImage
+vkCmdBlitImage
+vkCmdCopyImage

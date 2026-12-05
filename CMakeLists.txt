@@ -132,7 +132,9 @@ set(GL_SOURCES
   src/gl/geometry.cpp
   src/gl/objects.cpp
   src/gl/ff.cpp
-  src/gl/draw.cpp)
+  src/gl/draw.cpp
+  src/gl/texture.cpp
+  src/gl/framebuffer.cpp)
 
 set(VK_CORE_SOURCES
   ${GL_SOURCES}

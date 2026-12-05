@@ -4,6 +4,7 @@
 // definitions below. None of these symbols is exported (D30): only eglGetProcAddress is.
 #include "egl/egl.hpp"
 #include "gl/geometry.hpp"
+#include "gl/texture.hpp"
 
 #include <climits>
 #include <cstring>
@@ -348,9 +349,22 @@ void capture_device_info() {
     gl::device.max_vertex_attribs = clamp_int(p.limits.maxVertexInputAttributes);
     gl::device.max_array_texture_layers = clamp_int(p.limits.maxImageArrayLayers);
     gl::device.max_uniform_components = clamp_int(p.limits.maxUniformBufferRange / 4);
+    gl::textures_init_formats();  // D71: B8G8R8A8 texture support
 }
 
 }  // namespace
+
+VkResult flush_wait() {
+    if (!g.frame_open) return VK_ERROR_INITIALIZATION_FAILED;
+    VkSemaphore wait = VK_NULL_HANDLE;
+#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+    if (g.draw && g.draw->kind == SurfaceKind::Window && g.draw->live) wait = g.draw->sc.take_wait();
+#endif
+    gl::textures_before_submit();
+    const VkResult r = g.ring.submit_wait(wait, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    gl::after_flush();
+    return r;
+}
 
 bool default_target(Surface* s, DefaultTarget& out) {
     if (!s || !g.frame_open) return false;

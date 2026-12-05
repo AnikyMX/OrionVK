@@ -214,4 +214,39 @@ constexpr GLenum GL_STATIC_DRAW = 0x88E4;
 // display lists
 constexpr GLenum GL_COMPILE = 0x1300;
 
+// textures (S7)
+constexpr GLenum GL_PROXY_TEXTURE_2D = 0x8064;
+constexpr GLenum GL_TEXTURE_WIDTH = 0x1000;
+constexpr GLenum GL_RGBA = 0x1908;
+constexpr GLenum GL_RGBA8 = 0x8058;
+constexpr GLenum GL_BGRA = 0x80E1;
+constexpr GLenum GL_UNSIGNED_INT_8_8_8_8_REV = 0x8367;
+constexpr GLenum GL_TEXTURE_MAG_FILTER = 0x2800;
+constexpr GLenum GL_TEXTURE_MIN_FILTER = 0x2801;
+constexpr GLenum GL_TEXTURE_WRAP_S = 0x2802;
+constexpr GLenum GL_TEXTURE_WRAP_T = 0x2803;
+constexpr GLenum GL_TEXTURE_MIN_LOD = 0x813A;
+constexpr GLenum GL_TEXTURE_MAX_LOD = 0x813B;
+constexpr GLenum GL_TEXTURE_MAX_LEVEL = 0x813D;
+constexpr GLenum GL_TEXTURE_LOD_BIAS = 0x8501;
+constexpr GLenum GL_NEAREST = 0x2600;
+constexpr GLenum GL_NEAREST_MIPMAP_NEAREST = 0x2700;
+constexpr GLenum GL_LINEAR_MIPMAP_NEAREST = 0x2701;
+constexpr GLenum GL_NEAREST_MIPMAP_LINEAR = 0x2702;
+constexpr GLenum GL_LINEAR_MIPMAP_LINEAR = 0x2703;
+constexpr GLenum GL_CLAMP = 0x2900;
+constexpr GLenum GL_REPEAT = 0x2901;
+// framebuffer objects (S7)
+constexpr GLenum GL_FRAMEBUFFER = 0x8D40;
+constexpr GLenum GL_RENDERBUFFER = 0x8D41;
+constexpr GLenum GL_COLOR_ATTACHMENT0 = 0x8CE0;
+constexpr GLenum GL_DEPTH_ATTACHMENT = 0x8D00;
+constexpr GLenum GL_DEPTH_COMPONENT24 = 0x81A6;
+constexpr GLenum GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
+constexpr GLenum GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT = 0x8CD6;
+constexpr GLenum GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT = 0x8CD7;
+constexpr GLenum GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER = 0x8CDB;
+constexpr GLenum GL_FRAMEBUFFER_UNSUPPORTED = 0x8CDD;
+constexpr GLenum GL_INVALID_FRAMEBUFFER_OPERATION = 0x0506;
+
 }  // namespace orionvk::gl

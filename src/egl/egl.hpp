@@ -85,4 +85,8 @@ struct DefaultTarget {
 };
 bool default_target(Surface* s, DefaultTarget& out);
 
+// D76: submit what the current frame recorded so far and wait for it; the frame then continues (the GL layer
+// already ended its render pass). The window's acquire wait, if pending, is consumed by this submit.
+VkResult flush_wait();
+
 }  // namespace orionvk::egl

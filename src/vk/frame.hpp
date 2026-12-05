@@ -15,10 +15,21 @@ namespace orionvk::vk {
 inline constexpr std::uint32_t kFramesInFlight = 2;          // D16
 inline constexpr VkDeviceSize kArenaInitialBytes = 4u << 20;  // per frame; grows on demand
 
+// A Vulkan object freed once the GPU is done with the frame that retired it (D55; S7 images, views,
+// framebuffers, descriptor sets, staging buffers). fn(a, b, c) frees it.
 struct Retired {
-    VkBuffer buffer;
-    VmaAllocation alloc;
+    void (*fn)(std::uint64_t a, std::uint64_t b, std::uint64_t c);
+    std::uint64_t a, b, c;
 };
+
+template <class T>
+std::uint64_t handle_bits(T h) {
+    return reinterpret_cast<std::uint64_t>(h);  // non-dispatchable handles are pointers on 64-bit targets
+}
+template <class T>
+T bits_handle(std::uint64_t v) {
+    return reinterpret_cast<T>(v);
+}
 
 struct Frame {
     VkCommandPool pool;
@@ -51,12 +62,21 @@ public:
         return f.upload_open ? f.upload : begin_upload(f);
     }
     // Free `buffer` once the GPU is done with every frame recorded so far (D55).
-    void retire(VkBuffer buffer, VmaAllocation alloc) { frames_[index_].retired.push_back({buffer, alloc}); }
+    void retire(VkBuffer buffer, VmaAllocation alloc);
+    // Same for any object: fn(a, b, c) runs once the frames recorded so far have retired.
+    void defer(void (*fn)(std::uint64_t, std::uint64_t, std::uint64_t), std::uint64_t a, std::uint64_t b = 0,
+               std::uint64_t c = 0) {
+        frames_[index_].retired.push_back({fn, a, b, c});
+    }
+    // D76: submit what the current slot recorded so far (upload + frame command buffers), wait for it, then
+    // begin the slot's frame command buffer again; the frame continues (arena, retire list, serial kept).
+    VkResult submit_wait(VkSemaphore wait, VkPipelineStageFlags wait_stage);
     std::uint64_t serial() const { return serial_; }
     std::uint32_t index() const { return index_; }  // slot of the frame being recorded
 
 private:
     static VkCommandBuffer begin_upload(Frame& f);
+    VkResult submit_slot(VkSemaphore wait, VkPipelineStageFlags wait_stage, VkSemaphore signal);
     static void free_retired(Frame& f);
 
     Frame frames_[kFramesInFlight]{};

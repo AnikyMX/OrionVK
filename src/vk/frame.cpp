@@ -77,8 +77,18 @@ Frame& FrameRing::begin() {
 }
 
 void FrameRing::free_retired(Frame& f) {
-    for (const Retired& r : f.retired) vmaDestroyBuffer(core.vma, r.buffer, r.alloc);
+    for (const Retired& r : f.retired) r.fn(r.a, r.b, r.c);
     f.retired.clear();
+}
+
+namespace {
+void destroy_buffer(std::uint64_t buffer, std::uint64_t alloc, std::uint64_t) {
+    vmaDestroyBuffer(core.vma, bits_handle<VkBuffer>(buffer), bits_handle<VmaAllocation>(alloc));
+}
+}  // namespace
+
+void FrameRing::retire(VkBuffer buffer, VmaAllocation alloc) {
+    defer(destroy_buffer, handle_bits(buffer), handle_bits(alloc));
 }
 
 VkCommandBuffer FrameRing::begin_upload(Frame& f) {
@@ -91,6 +101,25 @@ VkCommandBuffer FrameRing::begin_upload(Frame& f) {
 }
 
 VkResult FrameRing::submit(VkSemaphore wait, VkPipelineStageFlags wait_stage, VkSemaphore signal) {
+    const VkResult r = submit_slot(wait, wait_stage, signal);
+    index_ = (index_ + 1) % kFramesInFlight;
+    return r;
+}
+
+VkResult FrameRing::submit_wait(VkSemaphore wait, VkPipelineStageFlags wait_stage) {
+    Frame& f = frames_[index_];
+    const VkResult r = submit_slot(wait, wait_stage, VK_NULL_HANDLE);
+    if (r == VK_SUCCESS) vkd.vkWaitForFences(core.device, 1, &f.fence, VK_TRUE, UINT64_MAX);
+    else vkd.vkDeviceWaitIdle(core.device);
+    vkd.vkResetCommandPool(core.device, f.pool, 0);
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkd.vkBeginCommandBuffer(f.cmd, &bi);
+    return r;
+}
+
+VkResult FrameRing::submit_slot(VkSemaphore wait, VkPipelineStageFlags wait_stage, VkSemaphore signal) {
     Frame& f = frames_[index_];
     VkCommandBuffer cmds[2];
     std::uint32_t n = 0;
@@ -123,7 +152,6 @@ VkResult FrameRing::submit(VkSemaphore wait, VkPipelineStageFlags wait_stage, Vk
     const VkResult r = vkd.vkQueueSubmit(core.queue, 1, &si, f.fence);
     if (r != VK_SUCCESS) ORIONVK_LOGE("vkQueueSubmit failed: %d", r);
     f.submitted = r == VK_SUCCESS;
-    index_ = (index_ + 1) % kFramesInFlight;
     return r;
 }
 

@@ -1,7 +1,7 @@
 // Host test of the S6 fixed-function draws (D60-D70) on Mesa lavapipe + validation (sync validation on), through
 // a real EGL pbuffer context: every case renders, reads the pbuffer back and compares pixels with values computed
 // here from the glspec30 equations (2.19.1 lighting, 3.9 texture environments, 3.11 fog, 4.1 per-fragment ops).
-// Until S7 the only texture is white (D60), so texture coordinates and texgen are not observable here.
+// Textures here are a 1x1 white image; texture coordinates, texgen, filtering and FBOs are tested by host_gl_texture.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -452,9 +452,24 @@ void test_lighting() {
     PIX(h, 16, 16, 0, (0.2f + nl) * 128.f / 255.f, 0, 1);
 }
 
+// A complete 1x1 white texture bound to the active unit (S7: a unit without a complete texture does not texture,
+// glspec30 3.9.14).
+void bind_white() {
+    static GLuint tex = 0;
+    if (!tex) {
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        const std::uint32_t white = 0xFFFFFFFFu;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, &white);
+    }
+    glBindTexture(GL_TEXTURE_2D, tex);
+}
+
 void test_texenv() {
-    // White texture (D60): MODULATE keeps the fragment color, REPLACE gives white.
+    // White texture: MODULATE keeps the fragment color, REPLACE gives white.
     reset();
+    bind_white();
     glEnable(GL_TEXTURE_2D);
     glColor4f(0.25f, 0.5f, 0.75f, 1);
     quad(-1, -1, 0, 1);
@@ -653,8 +668,10 @@ void test_prerotation() {
     proj.m[0] = proj.m[5] = proj.m[10] = proj.m[15] = 1.f;
     for (int r = 0; r < 4; ++r) {
         const vk::ClipRotation cr = vk::clip_rotation(vk::Rotation(r));
+        float m[4];
+        target_matrix(vk::Rotation(r), true, m);
         XformBlock x{};
-        write_xform(s, cr.m, x);
+        write_xform(s, m, x);
         const float p[4] = {0.25f, 0.5f, -0.5f, 1.f};  // GL clip coordinates
         float q[4];
         for (int i = 0; i < 4; ++i)
@@ -663,6 +680,12 @@ void test_prerotation() {
         const float wx = cr.m[0] * p[0] + cr.m[1] * yf, wy = cr.m[2] * p[0] + cr.m[3] * yf;
         CHECK(q[0] == wx && q[1] == wy && q[2] == 0.25f && q[3] == 1.f);
     }
+    // Offscreen targets (D73): no flip, no rotation.
+    float m[4];
+    target_matrix(vk::Rotation::R90, false, m);
+    XformBlock x{};
+    write_xform(s, m, x);
+    CHECK(x.proj[0] == 1.f && x.proj[5] == 1.f && x.proj[1] == 0.f && x.proj[4] == 0.f);
     s.projection[s.projection_depth] = saved;
 }
 
