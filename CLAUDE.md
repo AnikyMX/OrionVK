@@ -359,6 +359,40 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   pipeline honours the masks.
 - D70 Textures: one descriptor set with 4 combined image samplers (D41), cached by the per-unit (view, sampler)
   tuple and bound only on change; the dynamic UBO lives in a separate fixed set. S6 has only the white texture.
+- D71 Texture image format follows the data format of the defining `glTexImage2D` (BGRA → `B8G8R8A8_UNORM`, RGBA →
+  `R8G8B8A8_UNORM`; internal format RGBA / RGBA8 only); uploads / readbacks in the other order are swizzled on the CPU.
+  If `B8G8R8A8_UNORM` lacks sampled + linear filter, transfer dst/src, blit src/dst or color attachment + blend (checked at
+  `eglInitialize`), BGRA textures are stored as `R8G8B8A8_UNORM` with a CPU swizzle.
+- D72 Texture uploads: the data is copied into the frame arena at the call; the copy to the image is recorded in the frame
+  upload command buffer if no draw of the current frame used the texture yet, else the render pass is ended, the copy +
+  barriers are recorded inline and the pass resumes with LOAD.
+- D73 Offscreen targets (FBO color textures, renderbuffers) are rendered in GL row order (GL row 0 = image row 0, no y
+  flip) like uploaded textures; only the default framebuffer (swapchain / pbuffer) is y-flipped. Front face, projection
+  and viewport / scissor depend on the target (front face is a pipeline-key bit).
+- D74 FBO depth storeOp is adaptive: DONT_CARE until a pass on that FBO begins with depth LOAD, then STORE for that FBO
+  from then on (the first split loses depth once).
+- D75 `GL_CLAMP` per glspec30 table 3.22: NEAREST → `CLAMP_TO_EDGE`, LINEAR → `CLAMP_TO_BORDER` with
+  `FLOAT_TRANSPARENT_BLACK` (GL's default border color, never changed by 1.12.2); min / mag disagreeing → the mag
+  filter decides (Debug logs once).
+- D76 `glReadPixels` / `glGetTexImage` (screenshots only): end the pass, copy into a readback buffer, submit the frame's
+  command buffer so far, wait its fence, convert on the CPU (swizzle / flip / pre-rotation) into the client pointer, then
+  continue the frame in a new command buffer.
+- D77 VkImage created at `glTexImage2D` level 0 with min(MAX_LEVEL, log2(max(w, h))) + 1 levels; other levels of a
+  consistent size only mark the level defined; level 0 redefined with the same size / format keeps the image, otherwise
+  a new image (the old one retires through the fence, D55); a level outside the image → new image, old levels copied.
+- D78 `glCopyTexSubImage2D` (only the main-menu panorama blur, `blr.g`): end the pass, `vkCmdBlitImage` (format
+  conversion, y flip when the source is the default framebuffer, NEAREST 1:1), barriers, resume with LOAD;
+  `vkCmdCopyImage` when the formats are equal.
+- D79 Renderbuffer DEPTH_COMPONENT24 → same order as D23 (`X8_D24_UNORM_PACK32` > `D32_SFLOAT`), ordinary device-local
+  memory (not transient: D74 may store it).
+- D80 `PROXY_TEXTURE_2D` succeeds when w, h ≤ `maxImageDimension2D` and w × h × 4 ≤ 1/4 of the largest DEVICE_LOCAL
+  heap; otherwise every level parameter of the proxy reads 0.
+- D81 Upload staging: uploads of 1 MiB or more use their own host-visible staging buffer (VMA), retired through the
+  fence after the frame; smaller uploads use the frame arena (the arena never keeps a loading-time size).
+- D82 `glCopyTexSubImage2D` from a default framebuffer pre-rotated 90 / 270 (D20): exact transpose through a buffer
+  (physical columns → buffer → rows of a temporary image of the source format), then the D78 blit to the destination.
+- D83 Texture images always have SAMPLED | TRANSFER_DST | TRANSFER_SRC | COLOR_ATTACHMENT usage (any texture may become
+  an FBO attachment or a readback / blit source without being recreated).
 
 ## Open decisions (ask before the session that needs them)
 
