@@ -52,7 +52,8 @@ void FrameRing::destroy() {
 
 Frame& FrameRing::begin() {
     Frame& f = frames_[index_];
-    vkd.vkWaitForFences(core.device, 1, &f.fence, VK_TRUE, UINT64_MAX);
+    // A failed submit leaves the fence reset and never signaled: do not wait on it.
+    if (f.submitted) vkd.vkWaitForFences(core.device, 1, &f.fence, VK_TRUE, UINT64_MAX);
     vkd.vkResetCommandPool(core.device, f.pool, 0);
     f.arena.reset();
     f.serial = ++serial_;
@@ -80,6 +81,7 @@ VkResult FrameRing::submit(VkSemaphore wait, VkPipelineStageFlags wait_stage, Vk
     si.pSignalSemaphores = &signal;
     const VkResult r = vkd.vkQueueSubmit(core.queue, 1, &si, f.fence);
     if (r != VK_SUCCESS) ORIONVK_LOGE("vkQueueSubmit failed: %d", r);
+    f.submitted = r == VK_SUCCESS;
     index_ = (index_ + 1) % kFramesInFlight;
     return r;
 }

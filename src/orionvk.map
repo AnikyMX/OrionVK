@@ -1,8 +1,10 @@
-/* Dynamic symbol table of liborionvk.so. GL entry points stay hidden (decision D12):
-   they are reached only through glXGetProcAddress. EGL symbols are added in S3. */
+/* Dynamic symbol table of liborionvk.so. GL entry points stay hidden (decision D12): they are
+   reached only through glXGetProcAddress. EGL entry points likewise only through
+   eglGetProcAddress (decision D30). */
 {
   global:
     glXGetProcAddress;
+    eglGetProcAddress;
   local:
     *;
 };

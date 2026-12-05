@@ -25,6 +25,7 @@ game did not ask for.
 | `vulkan.h`, `vulkan_core.h`, `vk_platform.h`, `vulkan_android.h` | `third_party/vulkan/include/vulkan/` (committed, Apache-2.0) | Vulkan-Headers tag `v1.1.130` (`VK_HEADER_VERSION 130`) |
 | Minecraft `1.12.2.jar` | `third_party/mc/1.12.2.jar` (gitignored) | SHA1 `0f275bc1547d01fa5f56ba34bdc87d981ee12daf` |
 | ZalithLauncher2 LWJGL **3.3.3 runtime** (exactly what the game loads) | `third_party/lwjgl/3.3.3/*.jar` (gitignored), from `ZalithLauncher/src/main/assets/app_runtime/lwjgl/3.3.3/` | ZalithLauncher2 commit `8a199613428f31df36acbe15b9b0474a46f38c55`; `lwjgl-3.3.3-merged-modules.jar` SHA1 `d3793a70…` |
+| EGL headers `EGL/egl.h`, `EGL/eglplatform.h`, `KHR/khrplatform.h` (D31) | NDK r30 sysroot `usr/include` (not copied into the repo; CMake checks the SHA1 and, for host builds, copies the three files from `ORIONVK_NDK`) | `egl.h 76ae5221…` (generated 20240715), `eglplatform.h 6b208168…`, `khrplatform.h f9a24ab3…` |
 | LWJGL 3.3.3 Android natives, arm64-v8a | `third_party/lwjgl/3.3.3/natives/arm64-v8a/*.so` (gitignored), extracted from `ZalithLauncher/libs/lwjgl-3.3.3-natives-release.aar` (SHA1 `8fece7f9…`) | same commit; `liblwjgl_opengl.so` SHA1 `de71acbf…` |
 
 `scripts/fetch_sources.sh` downloads the gitignored ones and verifies every SHA1. Run it first.
@@ -53,6 +54,10 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 - `tools/gen_vk_dispatch.py src/vk/vk_functions.txt third_party/vulkan/include <out.inc>` — Vulkan
   dispatch X-macro lists (run by CMake). Fails if a name has no `PFN_` typedef in the pinned headers;
   level (global/instance/device) comes from the typedef's first parameter.
+- `tests/host_egl.cpp` — host test of the EGL shim (D40) on lavapipe + validation: the 20 names through
+  `eglGetProcAddress`, `pojavTerminate` on `EGL_NO_DISPLAY`, config/context/pbuffer lifecycle, the
+  one-GL-thread rule, frames ended by pbuffer swaps with readback, deferred destroy, terminate while
+  current, re-initialize. Window surfaces are compiled only for Android.
 - `tests/host_vk_core.cpp` — host test of the Vulkan core on Mesa lavapipe + Khronos validation with
   synchronization validation (D27): instance/device/VMA, depth target, 2-frame ring, arena bump/growth
   and contents, clear + image readback, pre-rotation rect/clip consistency. `ctest --test-dir build-host`.
@@ -111,6 +116,19 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   `EGL_OPENGL_ES_API`; context attribs `EGL_CONTEXT_CLIENT_VERSION = LIBGL_ES` (default 2); contexts
   may share (`share_list`); on a dead window it falls back to a 1x1 `eglCreatePbufferSurface`;
   `eglQuerySurface(EGL_WIDTH/HEIGHT)`; `eglSwapInterval` from `glfwSwapInterval`.
+- Zalith GLFW flow for 1.12.2 (bytecode of `lwjgl-lwjglx.jar` `Display` + merged `GLFW`): one
+  `glfwCreateWindow(w, h, title, 0, 0)` → `pojavCreateContext(NULL)` = one context, never shared;
+  `glfwDestroyWindow` does not destroy it. `pojavInit`/`pojavCreateContext`/`pojavMakeCurrent`/
+  `pojavSwapBuffers` run on the GLFW (render) thread; `setupBridgeWindow` (UI thread) only flags
+  `STATE_RENDERER_NEW_WINDOW`. `pojavInit` sets `R8G8B8X8` geometry and, unless
+  `POJAV_VSYNC_IN_ZINK`, the native window swap interval 0. Of the 19 EGL names, `eglGetCurrentContext`,
+  `eglGetCurrentSurface` and `eglQuerySurface` (only via `set_getmainfbsize`) are never reached.
+- Zalith `gl_swap_surface` with a new window creates a new EGL window surface **without**
+  `eglDestroySurface` on the old one (handled by D34). `pojavTerminate` (GL4ES case) passes
+  `potatoBridge.eglDisplay`, which `gl_bridge` never sets: every call gets `EGL_NO_DISPLAY`.
+  `eglSwapBuffers` failing with `EGL_BAD_SURFACE` makes Zalith wait 750 ms and fall back to a 1x1 pbuffer.
+- NDK r30, `--target=aarch64-linux-android26`: `thread_local` compiles to `__emutls_get_address`
+  calls; android29 uses `TPIDR_EL0` directly (objdump of a test TU). Basis of D29.
 - `vulkan.h` includes `vulkan_android.h` only under `VK_USE_PLATFORM_ANDROID_KHR`;
   `vkCreateAndroidSurfaceKHR` is **not** in `vulkan_core.h`; it is in `vulkan_android.h`
   (`VK_KHR_ANDROID_SURFACE_SPEC_VERSION 6`).
@@ -159,6 +177,28 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 - D26 Swapchain image count: `max(minImageCount, 3)`, clamped to `maxImageCount`.
 - D27 Host test of the portable Vulkan core with Mesa lavapipe (container only, not a source of truth).
 - D28 Default-framebuffer depth: transient attachment in lazily-allocated memory (fallback device-local).
+- D29 Current context: one process-wide pointer (no `thread_local`, which is emutls on API 26).
+  `eglMakeCurrent` from a second thread while bound → `EGL_BAD_ACCESS`; a release there is a no-op;
+  `eglGetCurrent*` answer only on the owner thread. `eglGetError` state is process-wide.
+- D30 Dynamic exports: `glXGetProcAddress` + `eglGetProcAddress` only; `eglGetProcAddress` answers
+  the 19 Zalith names + itself, NULL otherwise.
+- D31 EGL types/constants from the NDK r30 sysroot headers (SHA1 above); host tests copy them.
+- D32 Vulkan core + frame ring created at `eglInitialize` (failure → `EGL_NOT_INITIALIZED`).
+- D33 Pbuffer = real offscreen R8G8B8A8 image + depth target; `eglSwapBuffers` on a pbuffer submits
+  the frame without present and begins the next one.
+- D34 A window surface keeps its swapchain + `VkSurfaceKHR` only while current; released when the
+  binding moves away, rebuilt by `eglMakeCurrent`. `ANativeWindow` is acquired from
+  `eglCreateWindowSurface` to `eglDestroySurface`.
+- D35 A frame begins at bind and right after each swap; the swapchain image is acquired lazily at the
+  first default-framebuffer use (`egl::default_target`).
+- D36 `eglBindAPI` accepts `EGL_OPENGL_API` and `EGL_OPENGL_ES_API`; any client version; all contexts
+  share one object namespace (`share_context` only has to be valid).
+- D37 `EGL_NATIVE_VISUAL_ID` = 2 (`AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM`).
+- D38 One config: RGBA8888, depth 24, stencil 0, `WINDOW|PBUFFER`, renderable/conformant
+  `ES2|ES3|OPENGL`, swap interval 0..1; unmatched requests → 0 configs.
+- D39 `eglSwapBuffers` → `EGL_BAD_SURFACE` only for `VK_ERROR_SURFACE_LOST_KHR` or a swapchain that
+  cannot be rebuilt; OUT_OF_DATE / SUBOPTIMAL / zero size are handled internally.
+- D40 S3 host tests: pbuffer path + error paths on lavapipe; window path compiled only until S9.
 
 ## Open decisions (ask before the session that needs them)
 
@@ -180,7 +220,7 @@ cmake --build build
 ```
 Host tests (D27; needs `mesa-vulkan-drivers`, optionally `vulkan-validationlayers`):
 ```
-cmake -G Ninja -B build-host -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++
+cmake -G Ninja -B build-host -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++ -DORIONVK_NDK=$NDK
 cmake --build build-host && ctest --test-dir build-host --output-on-failure
 ```
 Implementing a REAL GL function = adding a strong `extern "C"` definition with the ABI in
@@ -191,7 +231,7 @@ Implementing a REAL GL function = adding a strong `extern "C"` definition with t
 | S0 | Setup (done) | CLAUDE.md, pinned sources, `tools/jvm_refs.py` |
 | S1 | Export surface (done) | Exact native `gl*` names reached via LWJGL 3.3.3 (incl. what `GL.createCapabilities` requires) + EGL set → `docs/abi_surface.md`, generated by a tool. Build skeleton (D5) |
 | S2 | Vulkan core (done) | `src/vk/`: dispatch (D15), core instance/device/VMA (D17/D18/D25), depth target (D23/D28), frame ring + streaming arena (D16), swapchain + pre-rotation (D19–D21, D24, D26). Host-tested on lavapipe; Android swapchain/pre-rotation orientation unverified until S9 |
-| S3 | EGL shim | The 20 EGL functions above + `eglGetProcAddress` dispatch, context/surface ↔ Vulkan swapchain |
+| S3 | EGL shim (done) | `src/egl/`: the 20 EGL functions (D29–D39), `egl::default_target` for the GL layer, pbuffer frames; Swapchain `lost`/`take_wait`; FrameRing skips the fence wait after a failed submit. Host-tested (D40); window path unverified until S9 |
 | S4 | GL state decomposition | Packed state blocks, matrix stacks, enable/disable, push/pop attrib, error model |
 | S5 | Geometry | Immediate mode, client arrays, VBOs, display lists, GL_QUADS → indices, streaming buffers |
 | S6 | Fixed-function emulation | Pipeline keys + cache, specialized SPIR-V (alpha test, fog, texenv, lighting, texgen) |

@@ -26,6 +26,8 @@ bool fits(VkExtent2D e, const VkSurfaceCapabilitiesKHR& c) {
 bool Swapchain::create(ANativeWindow* window, int swap_interval) {
     window_ = window;
     interval_ = swap_interval;
+    lost_ = false;
+    wait_ = VK_NULL_HANDLE;
     VkAndroidSurfaceCreateInfoKHR si{};
     si.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
     si.window = window;
@@ -86,6 +88,7 @@ bool Swapchain::build() {
     VkResult r = vkd.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(core.gpu, surface_, &caps);
     if (r != VK_SUCCESS) {
         ORIONVK_LOGE("surface capabilities failed: %d", r);
+        lost_ = true;  // D39
         return false;
     }
     // Extent (D20): logical = window size as the game sees it; physical = rotated for 90/270.
@@ -134,13 +137,17 @@ bool Swapchain::build() {
     if (r != VK_SUCCESS) {
         ORIONVK_LOGE("vkCreateSwapchainKHR failed: %d", r);
         swapchain_ = VK_NULL_HANDLE;
+        lost_ = true;  // D39: the swapchain cannot be rebuilt
         return false;
     }
 
     VkImage imgs[kMaxImages];
     n_images_ = kMaxImages;
     r = vkd.vkGetSwapchainImagesKHR(core.device, swapchain_, &n_images_, imgs);
-    if (r != VK_SUCCESS && r != VK_INCOMPLETE) return false;
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        lost_ = true;
+        return false;
+    }
     for (std::uint32_t i = 0; i < n_images_; ++i) {
         Image& im = images_[i];
         im.image = imgs[i];
@@ -154,10 +161,15 @@ bool Swapchain::build() {
         VkSemaphoreCreateInfo si{};
         si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
         if (vkd.vkCreateImageView(core.device, &vi, nullptr, &im.view) != VK_SUCCESS ||
-            vkd.vkCreateSemaphore(core.device, &si, nullptr, &im.rendered) != VK_SUCCESS)
+            vkd.vkCreateSemaphore(core.device, &si, nullptr, &im.rendered) != VK_SUCCESS) {
+            lost_ = true;
             return false;
+        }
     }
-    if (!create_depth_target(phys_, depth_)) return false;
+    if (!create_depth_target(phys_, depth_)) {
+        lost_ = true;
+        return false;
+    }
     dirty_ = false;
     current_ = kNone;
     ORIONVK_LOGI("swapchain %ux%u (logical %ux%u, rot %d) fmt %d mode %d images %u depth %s", phys_.width,
@@ -174,6 +186,7 @@ void Swapchain::release_images() {
     }
     n_images_ = 0;
     current_ = kNone;
+    wait_ = VK_NULL_HANDLE;
     destroy_depth_target(depth_);
 }
 
@@ -194,7 +207,7 @@ void Swapchain::set_swap_interval(int interval) {
 
 bool Swapchain::acquire(Frame& f) {
     current_ = kNone;
-    if (!surface_) return false;
+    if (!surface_ || lost_) return false;
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (dirty_ || !swapchain_) {  // slow path: recreate
             vkd.vkDeviceWaitIdle(core.device);
@@ -207,11 +220,13 @@ bool Swapchain::acquire(Frame& f) {
         if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) {
             if (r == VK_SUBOPTIMAL_KHR) dirty_ = true;  // present this one, rebuild next frame
             current_ = idx;
+            wait_ = f.acquired;
             images_[idx].layout = VK_IMAGE_LAYOUT_UNDEFINED;  // previous contents are not preserved
             return true;
         }
         if (r != VK_ERROR_OUT_OF_DATE_KHR) {
             ORIONVK_LOGE("vkAcquireNextImageKHR failed: %d", r);
+            lost_ |= r == VK_ERROR_SURFACE_LOST_KHR;  // D39
             return false;
         }
         dirty_ = true;
@@ -221,7 +236,7 @@ bool Swapchain::acquire(Frame& f) {
 
 VkResult Swapchain::present(FrameRing& ring) {
     Frame& f = ring.current();
-    if (current_ == kNone) return ring.submit(VK_NULL_HANDLE, 0, VK_NULL_HANDLE);
+    if (current_ == kNone) return ring.submit(take_wait(), VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_NULL_HANDLE);
     Image& im = images_[current_];
     if (im.layout != VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
         VkImageMemoryBarrier b{};
@@ -238,7 +253,7 @@ VkResult Swapchain::present(FrameRing& ring) {
                                  VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
         im.layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     }
-    VkResult r = ring.submit(f.acquired, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, im.rendered);
+    VkResult r = ring.submit(take_wait(), VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, im.rendered);
     if (r != VK_SUCCESS) return r;
     VkPresentInfoKHR pi{};
     pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -254,6 +269,7 @@ VkResult Swapchain::present(FrameRing& ring) {
         return VK_SUCCESS;
     }
     if (r != VK_SUCCESS) ORIONVK_LOGE("vkQueuePresentKHR failed: %d", r);
+    lost_ |= r == VK_ERROR_SURFACE_LOST_KHR;  // D39
     return r;
 }
 

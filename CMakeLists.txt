@@ -17,6 +17,35 @@ endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
+# ---- EGL headers (D31: NDK r30 sysroot, pinned by SHA1) ----------------------------------------
+set(ORIONVK_EGL_HEADERS
+  "EGL/egl.h=76ae5221880976a0e2537b661357be047e3f87a5"
+  "EGL/eglplatform.h=6b20816833691bd308e9b912fd07b41c31c54f6f"
+  "KHR/khrplatform.h=f9a24ab3515e37463267c465126a84f499c30fc1")
+if(ANDROID)
+  set(EGL_SRC_INC ${CMAKE_SYSROOT}/usr/include)
+else()
+  # Host tests take the same three headers from the NDK (only these, not its libc headers).
+  set(ORIONVK_NDK "$ENV{NDK}" CACHE PATH "Android NDK r30 root (EGL headers for host tests)")
+  set(EGL_SRC_INC ${ORIONVK_NDK}/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include)
+  set(EGL_INC ${CMAKE_BINARY_DIR}/egl-include)
+endif()
+foreach(entry ${ORIONVK_EGL_HEADERS})
+  string(REPLACE "=" ";" kv ${entry})
+  list(GET kv 0 rel)
+  list(GET kv 1 want)
+  if(NOT EXISTS ${EGL_SRC_INC}/${rel})
+    message(FATAL_ERROR "${EGL_SRC_INC}/${rel} not found (set ORIONVK_NDK to the NDK r30 root)")
+  endif()
+  file(SHA1 ${EGL_SRC_INC}/${rel} got)
+  if(NOT got STREQUAL want)
+    message(FATAL_ERROR "${rel}: SHA1 ${got}, expected ${want} (D31 pins NDK r30)")
+  endif()
+  if(NOT ANDROID)
+    configure_file(${EGL_SRC_INC}/${rel} ${EGL_INC}/${rel} COPYONLY)
+  endif()
+endforeach()
+
 # ---- generated sources ------------------------------------------------------------------------
 set(GEN_DIR ${CMAKE_BINARY_DIR}/generated)
 set(VK_INC ${CMAKE_SOURCE_DIR}/third_party/vulkan/include)
@@ -44,6 +73,9 @@ function(orionvk_settings tgt)
   # BEFORE: the pinned v1.1.130 headers must win over the NDK sysroot's (static_assert in dispatch.hpp).
   target_include_directories(${tgt} BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src ${GEN_DIR} ${VK_INC})
   target_include_directories(${tgt} SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/vma/include)
+  if(NOT ANDROID)
+    target_include_directories(${tgt} SYSTEM PRIVATE ${EGL_INC})
+  endif()
   target_compile_definitions(${tgt} PRIVATE VK_NO_PROTOTYPES)
   if(ANDROID)
     target_compile_definitions(${tgt} PRIVATE VK_USE_PLATFORM_ANDROID_KHR
@@ -63,6 +95,7 @@ set(VK_CORE_SOURCES
   src/vk/arena.cpp
   src/vk/frame.cpp
   src/vk/vma.cpp
+  src/egl/egl.cpp
   ${GEN_DIR}/vk_dispatch.inc)
 # VMA is not -Wall -Wextra clean (D17b): its implementation TU is built without warnings.
 set_source_files_properties(src/vk/vma.cpp PROPERTIES COMPILE_OPTIONS "-w;-Wno-error")
@@ -87,5 +120,12 @@ else()
   add_test(NAME host_vk_core COMMAND host_vk_core)
   # Synchronization validation on top of the core validation layer (D18/D27).
   set_tests_properties(host_vk_core PROPERTIES ENVIRONMENT
+    "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
+  find_package(Threads REQUIRED)
+  add_executable(host_egl tests/host_egl.cpp ${VK_CORE_SOURCES})
+  orionvk_settings(host_egl)
+  target_link_libraries(host_egl PRIVATE dl Threads::Threads)
+  add_test(NAME host_egl COMMAND host_egl)
+  set_tests_properties(host_egl PROPERTIES ENVIRONMENT
     "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
 endif()

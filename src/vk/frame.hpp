@@ -18,6 +18,7 @@ struct Frame {
     VkSemaphore acquired;   // signaled by vkAcquireNextImageKHR for this slot
     FrameArena arena;
     std::uint64_t serial;   // 1-based count of begin() calls that used this slot
+    bool submitted;         // the last submit succeeded, so the fence will signal
 };
 
 class FrameRing {

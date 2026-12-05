@@ -33,6 +33,15 @@ public:
     bool acquire(Frame& f);
     // Move the acquired image to PRESENT_SRC, submit the ring's current frame, present.
     VkResult present(FrameRing& ring);
+    // The acquire semaphore the next submit must wait on (VK_NULL_HANDLE if none); clears it.
+    // Used to flush a frame without presenting (EGL surface switch).
+    VkSemaphore take_wait() {
+        const VkSemaphore s = wait_;
+        wait_ = VK_NULL_HANDLE;
+        return s;
+    }
+    // D39: the surface is gone (VK_ERROR_SURFACE_LOST_KHR) or the swapchain could not be rebuilt.
+    bool lost() const { return lost_; }
 
     bool has_image() const { return current_ != kNone; }
     Image& image() { return images_[current_]; }
@@ -60,6 +69,8 @@ private:
     int interval_ = 1;
     bool has_mailbox_ = false, has_immediate_ = false;
     bool dirty_ = false;
+    bool lost_ = false;
+    VkSemaphore wait_ = VK_NULL_HANDLE;  // acquire semaphore not yet waited on by a submit
     Image images_[kMaxImages]{};
     std::uint32_t n_images_ = 0;
     std::uint32_t current_ = kNone;
