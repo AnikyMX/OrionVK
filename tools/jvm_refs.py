@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cross-reference: LWJGL members referenced by a game jar vs. members defined in LWJGL jars.
 
-Usage: python3 -I tools/jvm_refs.py <game.jar> <lwjgl_jar_dir>
+Usage: python3 -I tools/jvm_refs.py <game.jar>[:<realms.jar>] <lwjgl_jar_dir>
 Pure classfile parsing (no JVM). Output: one line per referenced method + resolving jar.
 """
 import glob, struct, sys, zipfile
@@ -47,10 +47,11 @@ def members(data):
 
 def main(game, libdir):
     used = set()
-    with zipfile.ZipFile(game) as z:
-        for n in z.namelist():
-            if n.endswith('.class'):
-                used.update(r for r in refs(z.read(n)) if r[1].startswith('org/lwjgl/'))
+    for g in game.split(':'):  # 1.12.2.jar[:realms-1.10.22.jar]
+        with zipfile.ZipFile(g) as z:
+            for n in z.namelist():
+                if n.endswith('.class'):
+                    used.update(r for r in refs(z.read(n)) if r[1].startswith('org/lwjgl/'))
     classes = {}
     for j in sorted(glob.glob(libdir + '/*.jar')):
         with zipfile.ZipFile(j) as z:

@@ -51,7 +51,7 @@ void FrameArena::reset() {
     head_ = 0;
 }
 
-ArenaAlloc FrameArena::alloc_slow(VkDeviceSize size, VkDeviceSize align) {
+void FrameArena::alloc_slow(VkDeviceSize size, VkDeviceSize align) {
     VkDeviceSize cap = cur_.cap * 2;
     while (cap < size + align) cap *= 2;
     Chunk next;
@@ -64,7 +64,7 @@ ArenaAlloc FrameArena::alloc_slow(VkDeviceSize size, VkDeviceSize align) {
     retired_[n_retired_++] = cur_;
     cur_ = next;
     head_ = 0;
-    return alloc(size, align);
+    slow_ = alloc(size, align);  // fits: cap >= size + align
 }
 
 }  // namespace orionvk::vk

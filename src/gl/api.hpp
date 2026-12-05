@@ -69,5 +69,26 @@ const GLubyte* glGetStringi(GLenum name, GLuint index);
 void glGetIntegerv(GLenum pname, GLint* data);
 void glGetFloatv(GLenum pname, GLfloat* data);
 
+// S5: vertex arrays, draws, immediate mode (geometry.cpp)
+void glVertexPointer(GLint size, GLenum type, GLsizei stride, const void* pointer);
+void glNormalPointer(GLenum type, GLsizei stride, const void* pointer);
+void glColorPointer(GLint size, GLenum type, GLsizei stride, const void* pointer);
+void glTexCoordPointer(GLint size, GLenum type, GLsizei stride, const void* pointer);
+void glDrawArrays(GLenum mode, GLint first, GLsizei count);
+void glBegin(GLenum mode);
+void glVertex3f(GLfloat x, GLfloat y, GLfloat z);
+void glEnd();
+
+// S5: buffer objects and display lists (objects.cpp)
+void glGenBuffers(GLsizei n, GLuint* buffers);
+void glDeleteBuffers(GLsizei n, const GLuint* buffers);
+void glBindBuffer(GLenum target, GLuint buffer);
+void glBufferData(GLenum target, GLsizeiptr size, const void* data, GLenum usage);
+GLuint glGenLists(GLsizei range);
+void glDeleteLists(GLuint list, GLsizei range);
+void glNewList(GLuint list, GLenum mode);
+void glEndList();
+void glCallList(GLuint list);
+
 }  // extern "C"
 }  // namespace orionvk::gl

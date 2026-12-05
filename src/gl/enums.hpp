@@ -15,6 +15,7 @@ using GLfloat = float;
 using GLdouble = double;
 using GLboolean = std::uint8_t;
 using GLubyte = std::uint8_t;
+using GLsizeiptr = std::intptr_t;
 
 // ---- errors
 constexpr GLenum GL_NO_ERROR = 0;
@@ -23,6 +24,7 @@ constexpr GLenum GL_INVALID_VALUE = 0x0501;
 constexpr GLenum GL_INVALID_OPERATION = 0x0502;
 constexpr GLenum GL_STACK_OVERFLOW = 0x0503;
 constexpr GLenum GL_STACK_UNDERFLOW = 0x0504;
+constexpr GLenum GL_OUT_OF_MEMORY = 0x0505;
 
 // ---- glEnable / glDisable caps (docs/gl_args_1.12.2.txt)
 constexpr GLenum GL_CULL_FACE = 0x0B44;
@@ -184,5 +186,26 @@ constexpr GLenum GL_MAX_ARRAY_TEXTURE_LAYERS = 0x88FF;
 constexpr GLenum GL_MAX_FRAGMENT_UNIFORM_COMPONENTS = 0x8B49;
 constexpr GLenum GL_MAX_VERTEX_UNIFORM_COMPONENTS = 0x8B4A;
 constexpr GLenum GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS = 0x8B4C;
+
+// ---- S5 geometry (docs/gl_args_1.12.2.txt)
+// draw modes (glBegin / glDrawArrays, D52)
+constexpr GLenum GL_LINES = 0x0001;
+constexpr GLenum GL_LINE_STRIP = 0x0003;
+constexpr GLenum GL_TRIANGLE_STRIP = 0x0005;
+constexpr GLenum GL_TRIANGLE_FAN = 0x0006;
+constexpr GLenum GL_QUADS = 0x0007;
+// array data types (glXxxPointer)
+constexpr GLenum GL_BYTE = 0x1400;
+constexpr GLenum GL_UNSIGNED_BYTE = 0x1401;
+constexpr GLenum GL_SHORT = 0x1402;
+constexpr GLenum GL_UNSIGNED_SHORT = 0x1403;
+constexpr GLenum GL_INT = 0x1404;
+constexpr GLenum GL_UNSIGNED_INT = 0x1405;
+constexpr GLenum GL_FLOAT = 0x1406;
+// buffer objects
+constexpr GLenum GL_ARRAY_BUFFER = 0x8892;
+constexpr GLenum GL_STATIC_DRAW = 0x88E4;
+// display lists
+constexpr GLenum GL_COMPILE = 0x1300;
 
 }  // namespace orionvk::gl

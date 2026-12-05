@@ -58,6 +58,18 @@ enum ClientBit : std::uint8_t { kClientVertex = 1u << 0, kClientNormal = 1u << 1
                                 kClientTexCoord0 = 1u << 3 };  // << unit
 static_assert(3 + kUnits <= 8);
 
+// Vertex arrays (S5), indexed like ClientBit: vertex, normal, color, texcoord0 + unit.
+enum ArrayIndex : std::uint8_t { kArrayVertex, kArrayNormal, kArrayColor, kArrayTexCoord0,
+                                 kArrayCount = kArrayTexCoord0 + kUnits };
+
+struct ArrayPointer {
+    std::uintptr_t pointer;  // client address, or offset into `buffer`
+    GLuint buffer;           // ARRAY_BUFFER binding when the pointer was set (0 = client memory)
+    GLenum type;
+    GLint size;              // values per vertex (normal: always 3)
+    GLsizei stride;          // as given (0 = tightly packed)
+};
+
 struct Raster {
     GLenum cull_mode;          // FRONT / BACK / FRONT_AND_BACK
     GLenum polygon_mode[2];    // front, back (only FILL is reachable)
@@ -152,6 +164,13 @@ struct State {
 
     AttribRecord attrib[kAttribDepth];
     int attrib_depth;         // number of pushed records
+
+    // S5: vertex arrays, buffer binding, immediate mode, display-list compilation.
+    ArrayPointer arrays[kArrayCount];
+    GLuint array_buffer;      // ARRAY_BUFFER binding
+    bool in_begin;            // between glBegin and glEnd
+    GLenum begin_mode;
+    bool compiling;           // between glNewList and glEndList (D57)
 };
 
 // glspec30 initial values (chapter 6 tables, table 2.11, 2.12.1, 2.12.4).

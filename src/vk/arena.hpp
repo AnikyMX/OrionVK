@@ -32,7 +32,8 @@ public:
             head_ = off + size;
             return {cur_.buf, off, cur_.base + off};
         }
-        return alloc_slow(size, align);
+        alloc_slow(size, align);  // result in slow_: no struct returned through the caller's stack
+        return slow_;
     }
 
     VkDeviceSize capacity() const { return cur_.cap; }
@@ -49,10 +50,11 @@ private:
 
     static bool make_chunk(VkDeviceSize cap, Chunk& out);
     static void free_chunk(Chunk& c);
-    ArenaAlloc alloc_slow(VkDeviceSize size, VkDeviceSize align);
+    void alloc_slow(VkDeviceSize size, VkDeviceSize align);
 
     Chunk cur_{};
     VkDeviceSize head_ = 0;
+    ArenaAlloc slow_{};
     Chunk retired_[kMaxRetired]{};
     std::uint32_t n_retired_ = 0;
 };

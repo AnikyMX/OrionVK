@@ -88,15 +88,18 @@ function(orionvk_settings tgt)
   target_compile_options(${tgt} PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
 endfunction()
 
-# GL state (S4): CPU only, no Vulkan.
-set(GL_STATE_SOURCES
+# GL layer: state (S4) + geometry and shared objects (S5).
+set(GL_SOURCES
   src/gl/state.cpp
   src/gl/matrix.cpp
-  src/gl/query.cpp)
+  src/gl/query.cpp
+  src/gl/geometry.cpp
+  src/gl/objects.cpp)
 
 set(VK_CORE_SOURCES
-  ${GL_STATE_SOURCES}
+  ${GL_SOURCES}
   src/core/trap.cpp
+  src/vk/upload.cpp
   src/vk/dispatch.cpp
   src/vk/core.cpp
   src/vk/arena.cpp
@@ -136,15 +139,28 @@ else()
   set_tests_properties(host_egl PROPERTIES ENVIRONMENT
     "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
   # S4 (D47): GL state on the CPU, plus two Python cross-references against the sources of truth.
-  add_executable(host_gl_state tests/host_gl_state.cpp ${GL_STATE_SOURCES})
+  # Links the whole core (the GL TUs reference it) but never starts Vulkan.
+  add_executable(host_gl_state tests/host_gl_state.cpp ${VK_CORE_SOURCES})
   orionvk_settings(host_gl_state)
+  target_link_libraries(host_gl_state PRIVATE dl Threads::Threads)
   add_test(NAME host_gl_state COMMAND host_gl_state)
+  # S5 (D51): geometry through a real EGL pbuffer context on lavapipe + validation.
+  add_executable(host_gl_geometry tests/host_gl_geometry.cpp ${VK_CORE_SOURCES})
+  orionvk_settings(host_gl_geometry)
+  target_link_libraries(host_gl_geometry PRIVATE dl Threads::Threads)
+  add_test(NAME host_gl_geometry COMMAND host_gl_geometry)
+  set_tests_properties(host_gl_geometry PROPERTIES ENVIRONMENT
+    "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
+  add_test(NAME gl_lists_vs_bytecode COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/gl_lists.py
+           ${CMAKE_SOURCE_DIR}/third_party/mc/1.12.2.jar:${CMAKE_SOURCE_DIR}/third_party/mc/realms-1.10.22.jar
+           ${CMAKE_SOURCE_DIR}/third_party/lwjgl/3.3.3 ${CMAKE_SOURCE_DIR}/src/gl/objects.cpp
+           ${CMAKE_SOURCE_DIR}/third_party/khronos/glspec30.pdf ${CMAKE_BINARY_DIR}/gl_lists_1.12.2.txt)
   add_test(NAME gl_enums_vs_lwjgl COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/check_gl_enums.py
            ${CMAKE_SOURCE_DIR}/src/gl/enums.hpp ${CMAKE_SOURCE_DIR}/third_party/lwjgl/3.3.3)
   add_test(NAME gl_abi_vs_exports COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/check_gl_abi.py
            ${CMAKE_SOURCE_DIR}/src/gl/api.hpp ${CMAKE_SOURCE_DIR}/docs/gl_exports.txt)
   add_test(NAME gl_accept_vs_bytecode COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/check_gl_accept.py
-           $<TARGET_FILE:host_gl_state> ${CMAKE_SOURCE_DIR}/docs/gl_args_1.12.2.txt)
+           $<TARGET_FILE:host_gl_state> $<TARGET_FILE:host_gl_geometry> ${CMAKE_SOURCE_DIR}/docs/gl_args_1.12.2.txt)
   add_test(NAME gl_defaults_vs_spec COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/check_gl_defaults.py
            $<TARGET_FILE:host_gl_state> ${CMAKE_SOURCE_DIR}/third_party/khronos/glspec30.pdf)
 endif()

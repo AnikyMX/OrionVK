@@ -21,6 +21,27 @@ ROWS = [
     ('NORMAL ARRAY', 'NORMAL ARRAY', 'IsEnabled', 'FALSE'),
     ('COLOR ARRAY', 'COLOR ARRAY', 'IsEnabled', 'FALSE'),
     ('TEXTURE COORD ARRAY', 'TEXTURE COORD ARRAY', None, 'FALSE'),
+    # S5 vertex arrays (tables 6.6-6.9)
+    ('VERTEX ARRAY SIZE', 'VERTEX ARRAY SIZE', 'GetIntegerv', '4'),
+    ('VERTEX ARRAY TYPE', 'VERTEX ARRAY TYPE', 'GetIntegerv', 'FLOAT'),
+    ('VERTEX ARRAY STRIDE', 'VERTEX ARRAY STRIDE', 'GetIntegerv', '0'),
+    ('VERTEX ARRAY POINTER', 'VERTEX ARRAY POINTER', 'GetPointerv', '0'),
+    ('NORMAL ARRAY TYPE', 'NORMAL ARRAY TYPE', 'GetIntegerv', 'FLOAT'),
+    ('NORMAL ARRAY STRIDE', 'NORMAL ARRAY STRIDE', 'GetIntegerv', '0'),
+    ('NORMAL ARRAY POINTER', 'NORMAL ARRAY POINTER', 'GetPointerv', '0'),
+    ('COLOR ARRAY SIZE', 'COLOR ARRAY SIZE', 'GetIntegerv', '4'),
+    ('COLOR ARRAY TYPE', 'COLOR ARRAY TYPE', 'GetIntegerv', 'FLOAT'),
+    ('COLOR ARRAY STRIDE', 'COLOR ARRAY STRIDE', 'GetIntegerv', '0'),
+    ('COLOR ARRAY POINTER', 'COLOR ARRAY POINTER', 'GetPointerv', '0'),
+    ('TEXTURE COORD ARRAY SIZE', 'TEXTURE COORD ARRAY SIZE', 'GetIntegerv', '4'),
+    ('TEXTURE COORD ARRAY TYPE', 'TEXTURE COORD ARRAY TYPE', 'GetIntegerv', 'FLOAT'),
+    ('TEXTURE COORD ARRAY STRIDE', 'TEXTURE COORD ARRAY STRIDE', 'GetIntegerv', '0'),
+    ('TEXTURE COORD ARRAY POINTER', 'TEXTURE COORD ARRAY POINTER', 'GetPointerv', '0'),
+    ('ARRAY BUFFER BINDING', 'ARRAY BUFFER BINDING', 'GetIntegerv', '0'),
+    ('VERTEX ARRAY BUFFER BINDING', 'VERTEX ARRAY BUFFER BINDING', 'GetIntegerv', '0'),
+    ('NORMAL ARRAY BUFFER BINDING', 'NORMAL ARRAY BUFFER BINDING', 'GetIntegerv', '0'),
+    ('COLOR ARRAY BUFFER BINDING', 'COLOR ARRAY BUFFER BINDING', 'GetIntegerv', '0'),
+    ('TEXTURE COORD ARRAY BUFFER BINDING', 'TEXTURE COORD ARRAY BUFFER BINDING', 'GetIntegerv', '0'),
     ('MATRIX MODE', 'MATRIX MODE', 'GetIntegerv', 'MODELVIEW'),
     ('MODELVIEW STACK DEPTH', 'MODELVIEW STACK DEPTH', 'GetIntegerv', '1'),
     ('PROJECTION STACK DEPTH', 'PROJECTION STACK DEPTH', 'GetIntegerv', '1'),
@@ -147,8 +168,11 @@ def main(exe, pdf):
             if not has(l, name): continue
             j = i - 1  # a wrapped row has its values on the previous text line (skip blanks, page numbers)
             while j > 0 and re.fullmatch(r'\d*|Version 3\.0 \(September 23, 2008\)', lines[j]): j -= 1
+            k = i + 1  # some tables put the Get command on the text line below the row
+            while k < len(lines) - 1 and re.fullmatch(r'|\d+\.\d+\. STATE TABLES', lines[k]): k += 1
             for row in (l, lines[j]):
-                if has(row, value) and (get is None or has(row, get) or has(l, get)): found = True
+                if has(row, value) and (get is None or has(row, get) or has(l, get) or has(lines[k], get)):
+                    found = True
             if found: break
         if not found: print('SPEC ROW NOT FOUND: %s | %s | %s' % (name, get, value)); bad += 1; continue
         if dump.get(key) != norm(value):

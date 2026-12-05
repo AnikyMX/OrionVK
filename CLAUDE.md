@@ -24,6 +24,7 @@ game did not ask for.
 |---|---|---|
 | `vulkan.h`, `vulkan_core.h`, `vk_platform.h`, `vulkan_android.h` | `third_party/vulkan/include/vulkan/` (committed, Apache-2.0) | Vulkan-Headers tag `v1.1.130` (`VK_HEADER_VERSION 130`) |
 | Minecraft `1.12.2.jar` | `third_party/mc/1.12.2.jar` (gitignored) | SHA1 `0f275bc1547d01fa5f56ba34bdc87d981ee12daf` |
+| Realms library of 1.12.2 (D50) `realms-1.10.22.jar` | `third_party/mc/realms-1.10.22.jar` (gitignored), from libraries.minecraft.net as listed in the official 1.12.2 version JSON (SHA1 `832d95b9f40699d4961394dcf6cf549e65f15dc5`) | SHA1 `bd0dccebdf3744c75f1ca20063f16e8f7d5e663f` |
 | ZalithLauncher2 LWJGL **3.3.3 runtime** (exactly what the game loads) | `third_party/lwjgl/3.3.3/*.jar` (gitignored), from `ZalithLauncher/src/main/assets/app_runtime/lwjgl/3.3.3/` | ZalithLauncher2 commit `8a199613428f31df36acbe15b9b0474a46f38c55`; `lwjgl-3.3.3-merged-modules.jar` SHA1 `d3793a70…` |
 | EGL headers `EGL/egl.h`, `EGL/eglplatform.h`, `KHR/khrplatform.h` (D31) | NDK r30 sysroot `usr/include` (not copied into the repo; CMake checks the SHA1 and, for host builds, copies the three files from `ORIONVK_NDK`) | `egl.h 76ae5221…` (generated 20240715), `eglplatform.h 6b208168…`, `khrplatform.h f9a24ab3…` |
 | OpenGL 3.0 specification (`glspec30.pdf`, Sept 23 2008) (D48) | `third_party/khronos/glspec30.pdf` (gitignored); read with `pdftotext -layout` | KhronosGroup/OpenGL-Registry commit `6af574a14089ccfee87efe230ebcdd8742859813`, SHA1 `9d20fb0d…` (registry.khronos.org is behind a Cloudflare JS challenge; the raw GitHub URL is used) |
@@ -43,7 +44,8 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 
 ## Tools
 
-- `tools/jvm_refs.py <game.jar> <lwjgl_dir>` — lists every `org/lwjgl/*` method the game references
+- Game jars for every bytecode tool: `third_party/mc/1.12.2.jar:third_party/mc/realms-1.10.22.jar` (D50).
+- `tools/jvm_refs.py <game.jar>[:<realms.jar>] <lwjgl_dir>` — lists every `org/lwjgl/*` method the game references
   and which LWJGL jar defines it. Output committed at `docs/lwjgl_refs_1.12.2.txt`.
 - `tools/abi_surface.py <game.jar> <lwjgl_dir> <liblwjgl_opengl.so> <llvm-objdump> docs/abi_surface.md`
   — bytecode closure from the game into LWJGL, JNI symbol → address-table index (disassembly),
@@ -60,14 +62,23 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   parameters, fields, return values and int arithmetic resolved per SCC; `JNI.callXxx` through
   `getFunctionAddress("gl…")` pointers; loop-carried values and anything unresolved reported as `?` with the
   creating method). Enum names come from LWJGL's own `GL_*` constant fields. Deterministic across hash seeds.
+- `tools/gl_lists.py <game jars> <lwjgl_dir> src/gl/objects.cpp glspec30.pdf <out>` — GL natives reachable
+  between glNewList and glEndList (bytecode order, call-graph closure with virtual dispatch); each must be in
+  `kListRecorded[]` or `kListImmediate[]` of `src/gl/objects.cpp`, and every immediate name must be in the
+  glspec30 5.5 text. Output committed at `docs/gl_lists_1.12.2.txt`; runs in `ctest`.
 - `tools/check_gl_enums.py` (every `GL_*` value in `src/gl/enums.hpp` = LWJGL constant field),
   `tools/check_gl_abi.py` (every prototype in `src/gl/api.hpp` = REAL ABI in `docs/gl_exports.txt`),
-  `tools/check_gl_accept.py` (enums each S4 entry point accepts, swept over [-1, 0xFFFF] = the
-  bytecode constants ± listed deltas with reasons), `tools/check_gl_defaults.py` (initial state =
+  `tools/check_gl_accept.py` (enums each implemented entry point accepts, swept over [-1, 0xFFFF] by
+  `host_gl_state --accepted` and `host_gl_geometry --accepted` = the bytecode constants ± listed deltas with
+  reasons), `tools/check_gl_defaults.py` (initial state =
   glspec30 tables/prose; needs `pdftotext`). All four run in `ctest`.
-- `tests/host_gl_state.cpp` — CPU-only test of the GL state layer (D47): enables/errors/dirty bits,
+- `tests/host_gl_state.cpp` — test of the GL state layer (D47), CPU only at run time (links the core): enables/errors/dirty bits,
   matrices vs a double reference written from glspec30 2.12.2, light position / eye plane transforms,
   color material, push/pop attrib, queries; `--accepted` / `--defaults` feed the Python checks.
+- `tests/host_gl_geometry.cpp` — S5 host test through a real EGL pbuffer context on lavapipe + sync
+  validation: immediate mode, interleaved / partial / separate client arrays, VBOs mapped and staged (forced
+  with `vk::force_staging`), orphaning + retire, display lists, quad indices, matrix snapshots and dirty hook,
+  draw modes and errors; every byte a packet points at is read back from the GPU and compared.
 - `tests/host_egl.cpp` — host test of the EGL shim (D40) on lavapipe + validation: the 20 names through
   `eglGetProcAddress`, `pojavTerminate` on `EGL_NO_DISPLAY`, config/context/pbuffer lifecycle, the
   one-GL-thread rule, frames ended by pbuffer swaps with readback, deferred destroy, terminate while
@@ -161,6 +172,25 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   EYE_PLANE = p M^-1 (2.12.4); ColorMaterial tracks the current color while enabled, values persist
   (2.19.3); AlphaFunc ref / ClearColor / ClearDepth are clampf/clampd (table 2.2); initial viewport =
   window size, 0 without a window (2.12.1); attribute groups `lighting` / `enable` from the chapter 6 tables.
+- S5 geometry facts (bytecode, `/1.12.2.jar:realms-1.10.22.jar`): glBegin/glEnd/glTexCoord2f/glVertex3f only in
+  FontRenderer (`bip.a(IZ)F`, `bip.b(CZ)F`), `glBegin(TRIANGLE_STRIP)`, 4 vertices per glyph, nothing else
+  inside Begin/End. glDrawArrays only from `bul.a` (client arrays) and `cdz.a(I)V` (VBO); modes LINES,
+  LINE_STRIP, TRIANGLE_STRIP, TRIANGLE_FAN, QUADS (Realms `Tezzelator.begin` only QUADS). Vertex formats
+  (`cdy.<clinit>`): POSITION f32×3, COLOR u8×4, UV0 f32×2, UV1 (lightmap) s16×2, NORMAL s8×3 + 1 pad byte; 12
+  formats of 12–28 bytes. VBOs: `cdz` + `cii` wrappers, only ARRAY_BUFFER / STATIC_DRAW, re-uploaded with
+  glBufferData; "Use VBOs" defaults to true (`bid` field `w` = 1). Display lists: compiled in `brs.d`
+  (ModelRenderer), `buy.q/r/s` (sky/stars), `bxm.a` (chunks when VBOs are off), always COMPILE; called from
+  `brs.a/b`, `buy.a(FI)V`, `bva.a`. Inside a compile only glDrawArrays, glPush/PopMatrix, glMultMatrixf (+ client
+  state / pointers / buffer binds executed immediately, glspec30 5.5) (`docs/gl_lists_1.12.2.txt`).
+- Realms 1.10.22 references 20 LWJGL methods, all among the game's 256 (S1 ABI surface unchanged); it calls GL
+  directly (glBindTexture, glTexImage2D(BGRA, UNSIGNED_INT_8_8_8_8_REV), glTexParameteri, glEnable/Disable of
+  TEXTURE_2D/BLEND/ALPHA_TEST/FOG/LIGHTING, glColor4f, matrices). Its `glActiveTexture(-1)` in gl_args is a
+  path-insensitive artifact (field set to TEXTURE0 before the call).
+- glspec30 semantics used in S5: DrawArrays = Begin + ArrayElement(first..) + End, current values of enabled
+  arrays indeterminate after (2.8); table 2.4 pointer sizes/types (vertex/texcoord cast, color/normal normalize);
+  incomplete primitives ignored (2.6.1); display lists dereference array pointers at compile time, the list is
+  bound to its name at EndList, the commands of 5.5 execute immediately; BindBuffer on an unused name creates
+  the object (2.9); 2.9 does not define bindings of a deleted buffer (OrionVK clears them).
 - `vulkan.h` includes `vulkan_android.h` only under `VK_USE_PLATFORM_ANDROID_KHR`;
   `vkCreateAndroidSurfaceKHR` is **not** in `vulkan_core.h`; it is in `vulkan_android.h`
   (`VK_KHR_ANDROID_SURFACE_SPEC_VERSION 6`).
@@ -256,6 +286,30 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   glGetError; host test `tests/host_gl_state.cpp` (CPU only); `tools/gl_args.py` output committed at
   `docs/gl_args_1.12.2.txt`.
 
+- D50 The Realms library of 1.12.2 (`com.mojang:realms:1.10.22`, from the official 1.12.2 version JSON
+  `832d95b9…`; jar SHA1 `bd0dcceb…`) is a source of truth: it calls GL directly. `jvm_refs.py`, `abi_surface.py`
+  and `gl_args.py` take `1.12.2.jar:realms-1.10.22.jar`.
+- D51 S5 output = draw packets (geometry source, vertex layout, count/indices, current attributes, matrix
+  snapshot) in a per-frame list; no `vkCmdDraw` until S6. Host test compares packets + buffer bytes with a CPU
+  reference.
+- D52 Draw modes: the verified set only (LINES, LINE_STRIP, TRIANGLE_STRIP, TRIANGLE_FAN, QUADS); others →
+  `GL_INVALID_ENUM` (D42).
+- D53 GL_QUADS → one shared static uint32 index buffer (0,1,2,0,2,3, …), grown on demand; a quad draw uses
+  `vertexOffset = first`. Other modes are native Vulkan topologies.
+- D54 Client arrays: vertex bytes `[first, first+count)` copied verbatim (game layout) into the streaming arena;
+  when every enabled array lies inside one stride of one buffer (interleaved), one memcpy of count × stride.
+- D55 `glBufferData` always makes a new allocation (orphan); the old one is freed once the frames that used it
+  have retired (fence). No stall.
+- D56 VBO / display-list memory: device-local + host-visible mapped when the device has it, else device-local
+  filled through a staging buffer + `vkCmdCopyBuffer` at frame start.
+- D57 Display lists: compile copies vertex data into list-owned memory and records a compact command list
+  (draw / push / pop / mult matrix); `glCallList` replays it into packets. Any other compiled command is executed
+  immediately, not recorded (Debug logs once per function).
+- D58 Immediate mode: each `glVertex` writes pos f32×3, tex0 f32×2, current color u8×4 (24 bytes) to the streaming
+  arena; normal and tex1 come from the current values as packet constants.
+- D59 Matrices reach packets as snapshots written to the frame arena only when a matrix changed since the last
+  packet; other fixed-function state is left to S6 through one packet-creation hook carrying the dirty mask.
+
 ## Open decisions (ask before the session that needs them)
 
 - D7 GLSL path (ARBShaderObjects/GL20 used by 1.12.2): runtime GLSL→SPIR-V compiler or precompiled set?
@@ -287,7 +341,7 @@ Implementing a REAL GL function = adding a strong `extern "C"` definition with t
 | S2 | Vulkan core (done) | `src/vk/`: dispatch (D15), core instance/device/VMA (D17/D18/D25), depth target (D23/D28), frame ring + streaming arena (D16), swapchain + pre-rotation (D19–D21, D24, D26). Host-tested on lavapipe; Android swapchain/pre-rotation orientation unverified until S9 |
 | S3 | EGL shim (done) | `src/egl/`: the 20 EGL functions (D29–D39), `egl::default_target` for the GL layer, pbuffer frames; Swapchain `lost`/`take_wait`; FrameRing skips the fence wait after a failed submit. Host-tested (D40); window path unverified until S9 |
 | S4 | GL state decomposition (done) | `src/gl/`: state blocks + dirty bits (D46), enables, client enables, fixed-function state, matrices (D43), push/pop attrib (D44), errors (D42), glGet* (D14, D41, D49); `gl::cur` wired into EGL bind (D45). `tools/gl_args.py` + four Python cross-checks; GL 3.0 spec pinned (D48) |
-| S5 | Geometry | Immediate mode, client arrays, VBOs, display lists, GL_QUADS → indices, streaming buffers |
+| S5 | Geometry (done) | `src/gl/geometry.*` + `objects.cpp`: draw packets (D51), immediate mode (D58), client arrays (D54), VBOs (D55/D56, `src/vk/upload.*`, frame upload command buffer + retire list), display lists (D57), quad index buffer (D53), matrix snapshots + dirty hook (D59); Realms jar pinned (D50), `tools/gl_lists.py`; host-tested on lavapipe |
 | S6 | Fixed-function emulation | Pipeline keys + cache, specialized SPIR-V (alpha test, fog, texenv, lighting, texgen) |
 | S7 | Textures & framebuffers | TexImage/SubImage/Copy/Read/GetTexImage, FBO (GL30/ARB/EXT), renderbuffers |
 | S8 | GLSL programs | ARBShaderObjects + GL20 path (D7) |

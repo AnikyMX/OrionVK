@@ -12,6 +12,8 @@
 
 namespace orionvk::gl {
 
+void list_debug_check(const char* fn);  // objects.cpp
+
 // D45: no check in Release; Debug aborts with the entry point's name.
 [[gnu::always_inline]] inline State& ctx([[maybe_unused]] const char* fn) {
 #if ORIONVK_VK_DEBUG
@@ -19,6 +21,7 @@ namespace orionvk::gl {
         ORIONVK_LOGF("%s called with no current context", fn);
         std::abort();
     }
+    if (cur->compiling) list_debug_check(fn);  // D57
 #endif
     return *cur;
 }
@@ -58,6 +61,11 @@ void mat_mul(float* c, const float* a, const float* b);  // same, raw column-maj
 bool mat_inverse(Mat4& out, const Mat4& m);           // false if singular
 // out = M * v (column vector).
 void mat_xform(float out[4], const Mat4& m, const float v[4]);
+
+// Matrix stack operations shared by the entry points and display-list replay (matrix.cpp).
+void matrix_push(State& s);
+void matrix_pop(State& s);
+void matrix_mult(State& s, const GLfloat* m);
 
 inline const Mat4& modelview_top(const State& s) { return s.modelview[s.modelview_depth]; }
 

@@ -96,6 +96,12 @@ void init_state(State& s) {
     s.unpack_alignment = s.pack_alignment = 4;
     set_v4(s.color, 1, 1, 1, 1);
     s.normal[2] = 1.f;
+    // Vertex arrays (glspec30 tables 6.7/6.8): size 4 (normal 3), FLOAT, stride 0, pointer 0.
+    for (ArrayPointer& a : s.arrays) {
+        a.size = 4;
+        a.type = GL_FLOAT;
+    }
+    s.arrays[kArrayNormal].size = 3;
 }
 
 void on_make_current(State& s, std::int32_t width, std::int32_t height) {

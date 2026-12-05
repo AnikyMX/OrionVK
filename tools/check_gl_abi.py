@@ -5,7 +5,8 @@
 import re, sys
 
 T = {'void': 'void', 'GLenum': 'i32', 'GLint': 'i32', 'GLsizei': 'i32', 'GLuint': 'i32', 'GLbitfield': 'i32',
-     'GLfloat': 'f32', 'GLdouble': 'f64', 'GLboolean': 'u8'}
+     'GLfloat': 'f32', 'GLdouble': 'f64', 'GLboolean': 'u8',
+     'GLsizeiptr': 'u64'}
 
 
 def abi(t):

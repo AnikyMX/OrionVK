@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Cross-check: the enum values each S4 entry point accepts (host_gl_state --accepted, every value in
-[-1, 0xFFFF]) against the constants 1.12.2 + LWJGL can pass (docs/gl_args_1.12.2.txt, from the
-bytecode). They must be equal except for the deltas listed below, each with its reason.
+"""Cross-check: the enum values each implemented entry point accepts (`<test> --accepted` of every test
+given, every value in [-1, 0xFFFF]) against the constants 1.12.2 + Realms + LWJGL can pass
+(docs/gl_args_1.12.2.txt, from the bytecode). They must be equal except for the deltas listed below,
+each with its reason.
 
-Usage: python3 -I tools/check_gl_accept.py <host_gl_state> docs/gl_args_1.12.2.txt
+Usage: python3 -I tools/check_gl_accept.py <host_gl_state> [<host_gl_geometry> ...] docs/gl_args_1.12.2.txt
 """
 import collections, re, subprocess, sys
 
@@ -14,8 +15,10 @@ DELTAS = {
     ('glEnable', 0): ({L0 + i for i in range(2, 8)} | {L0 + 1}, set()),
     ('glDisable', 0): ({L0 + i for i in range(2, 8)} | {L0 + 1}, set()),
     ('glLightfv', 0): ({L0 + i for i in range(2, 8)}, set()),
-    # D41: 4 units (ccx.b/c loop TEXTURE0 + i over post-shader samplers); bus$q$1 passes 0
-    ('glActiveTexture', 0): ({T0 + 3}, {0}),
+    # D41: 4 units (ccx.b/c loop TEXTURE0 + i over post-shader samplers); bus$q$1 passes 0.
+    # -1: realms RealmsTextureManager.GL_TEXTURE0 starts at -1 but is set to TEXTURE0 right before the
+    # call when still -1 (path-insensitive analysis sees both values); never sent
+    ('glActiveTexture', 0): ({T0 + 3}, {0, -1}),
     ('glClientActiveTexture', 0): ({T0 + 2, T0 + 3}, set()),
     ('glMultiTexCoord2f', 0): ({T0, T0 + 2, T0 + 3}, set()),
     # ccv.a returns -1 for an unknown blend factor name in a post-shader JSON: INVALID_ENUM in GL
@@ -26,6 +29,13 @@ DELTAS = {
     ('glFogi', 0): (set(), {0x855A}), ('glFogi', 1): (set(), {0x855B, 0x855C}),
     # 1.12.2 passes OBJECT_LINEAR (0x2401) as a TexGen pname: INVALID_ENUM in GL
     ('glTexGenfv', 1): (set(), {0x2401}),
+    # S5. D52: glBegin takes the modes glDrawArrays is verified with (1.12.2's glBegin sends only 5)
+    ('glBegin', 0): ({0x1, 0x3, 0x6, 0x7}, set()),
+    # glspec30 table 2.4: the type loop over VertexFormatElement types reaches every pointer call, but
+    # Vertex/TexCoordPointer take short/int/float only and NormalPointer byte/short/int/float
+    ('glVertexPointer', 1): (set(), {0x1400, 0x1401, 0x1403, 0x1405}),
+    ('glTexCoordPointer', 1): (set(), {0x1400, 0x1401, 0x1403, 0x1405}),
+    ('glNormalPointer', 0): (set(), {0x1401, 0x1403, 0x1405}),
     # CONTEXT_PROFILE_MASK is GL 3.2 (LWJGL asks only for >= 3.2)
     ('glGetIntegerv', 0): (set(), {0x9126}),
     # GL_EXTENSIONS is a valid name, but NUM_EXTENSIONS = 0 makes every index INVALID_VALUE
@@ -48,11 +58,15 @@ def seen(doc):
     return out
 
 
-def main(exe, doc):
+def main(exes, doc):
     got = {}
-    for l in subprocess.run([exe, '--accepted'], capture_output=True, text=True, check=True).stdout.splitlines():
-        m = re.match(r'^(\w+) arg(\d+):(.*)$', l)
-        got[(m.group(1), int(m.group(2)))] = {int(x) for x in m.group(3).split()}
+    for exe in exes:
+        for l in subprocess.run([exe, '--accepted'], capture_output=True, text=True, check=True).stdout.splitlines():
+            m = re.match(r'^(\w+) arg(\d+):(.*)$', l)
+            if not m: continue
+            key = (m.group(1), int(m.group(2)))
+            if key in got: sys.exit('%s arg%d swept twice' % key)
+            got[key] = {int(x) for x in m.group(3).split()}
     want = seen(doc)
     bad = 0
     for key in sorted(got):
@@ -69,5 +83,5 @@ def main(exe, doc):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3: sys.exit(__doc__)
-    main(*sys.argv[1:])
+    if len(sys.argv) < 3: sys.exit(__doc__)
+    main(sys.argv[1:-1], sys.argv[-1])

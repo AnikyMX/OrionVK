@@ -17,6 +17,10 @@ fetch() { # url dest sha1
 # Minecraft 1.12.2 client (from piston-meta 1.12.2.json, downloads.client)
 fetch https://piston-data.mojang.com/v1/objects/0f275bc1547d01fa5f56ba34bdc87d981ee12daf/client.jar \
       "$TP/mc/1.12.2.jar" 0f275bc1547d01fa5f56ba34bdc87d981ee12daf
+# Realms library of 1.12.2 (piston-meta 1.12.2.json SHA1 832d95b9..., libraries: com.mojang:realms:1.10.22);
+# calls GL directly, so it is scanned with the client jar (decision D50)
+fetch https://libraries.minecraft.net/com/mojang/realms/1.10.22/realms-1.10.22.jar \
+      "$TP/mc/realms-1.10.22.jar" bd0dccebdf3744c75f1ca20063f16e8f7d5e663f
 
 # ZalithLauncher2 LWJGL 3.3.3 runtime, exactly as shipped to the game (decision D2)
 fetch "$ZL_RT/lwjgl-3.3.3-merged-modules.jar" "$TP/lwjgl/3.3.3/lwjgl-3.3.3-merged-modules.jar" d3793a70e37aed7f9d172359f925c6aa2cfd6be7

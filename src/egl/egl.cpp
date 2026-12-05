@@ -3,6 +3,7 @@
 // constants come from the NDK r30 sysroot <EGL/egl.h> (D31); the prototypes there type-check the
 // definitions below. None of these symbols is exported (D30): only eglGetProcAddress is.
 #include "egl/egl.hpp"
+#include "gl/geometry.hpp"
 
 #include <climits>
 #include <cstring>
@@ -193,6 +194,7 @@ void teardown() {
     while (g.surfaces) free_surface(g.surfaces);
     while (g.contexts) free_context(g.contexts);
     if (g.vk_alive) {
+        gl::objects_shutdown();  // S5: buffers, lists, quad indices (shared namespace, D36)
         g.ring.destroy();
         vk::core_shutdown();
         g.vk_alive = false;

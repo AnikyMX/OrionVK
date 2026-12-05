@@ -16,7 +16,7 @@ Whole-program abstract interpretation over the game jar + every LWJGL jar:
 Over-approximation where merges union values; 'unknown' is reported with sample call sites, so
 nothing unresolved is hidden.
 
-Usage: python3 -I tools/gl_args.py <1.12.2.jar> <lwjgl_dir> <docs/gl_exports.txt> <out.txt>
+Usage: python3 -I tools/gl_args.py <1.12.2.jar>[:<realms.jar>] <lwjgl_dir> <docs/gl_exports.txt> <out.txt>
 """
 import collections, glob, os, re, struct, sys, zipfile
 
@@ -423,10 +423,11 @@ def fmt(v, enums=False):
 
 def main(game, libdir, exports, out):
     classes = {}; game_names = []
-    with zipfile.ZipFile(game) as z:
-        for n in z.namelist():
-            if n.endswith('.class'):
-                c = parse_class(z.read(n)); classes[c.name] = c; game_names.append(c.name)
+    for g in game.split(os.pathsep):  # 1.12.2.jar[:realms-1.10.22.jar]
+        with zipfile.ZipFile(g) as z:
+            for n in z.namelist():
+                if n.endswith('.class'):
+                    c = parse_class(z.read(n)); assert c.name not in classes; classes[c.name] = c; game_names.append(c.name)
     for j in sorted(glob.glob(libdir + '/*.jar')):
         with zipfile.ZipFile(j) as z:
             for n in z.namelist():

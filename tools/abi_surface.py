@@ -7,7 +7,7 @@ Chain (each link read from a source of truth, nothing assumed):
   GLCapabilities.<init>: PointerBuffer.get(i) -> putfield <glName>  ==> native GL symbol name
 
 Usage:
-  python3 -I tools/abi_surface.py <1.12.2.jar> <lwjgl_dir> <liblwjgl_opengl.so> <llvm-objdump> <out.md>
+  python3 -I tools/abi_surface.py <1.12.2.jar>[:<realms.jar>] <lwjgl_dir> <liblwjgl_opengl.so> <llvm-objdump> <out.md>
 """
 import collections, glob, re, struct, subprocess, sys, zipfile
 
@@ -105,6 +105,13 @@ def mangle(s):
     return ''.join(out)
 
 
+def game_classes(game):  # 1.12.2.jar[:realms-1.10.22.jar]
+    for g in game.split(':'):
+        with zipfile.ZipFile(g) as z:
+            for n in z.namelist():
+                if n.endswith('.class'): yield n, z.read(n)
+
+
 def main(game, libdir, so, objdump, out):
     classes = {}
     for j in sorted(glob.glob(libdir + '/*.jar')):
@@ -115,15 +122,13 @@ def main(game, libdir, so, objdump, out):
 
     # roots: everything the game references in org/lwjgl
     roots = set(); game_fields = set()
-    with zipfile.ZipFile(game) as z:
-        for n in z.namelist():
-            if not n.endswith('.class'): continue
-            c = parse_class(z.read(n))
-            for k, e in enumerate(c.cp):
-                if isinstance(e, tuple) and e[0] in ('M', 'IM', 'F'):
-                    kind, owner, nm, ds = member(c, k)
-                    if owner.startswith('org/lwjgl/'):
-                        (game_fields if kind == 'F' else roots).add((owner, nm, ds))
+    for n, data in game_classes(game):
+        c = parse_class(data)
+        for k, e in enumerate(c.cp):
+            if isinstance(e, tuple) and e[0] in ('M', 'IM', 'F'):
+                kind, owner, nm, ds = member(c, k)
+                if owner.startswith('org/lwjgl/'):
+                    (game_fields if kind == 'F' else roots).add((owner, nm, ds))
 
     def resolve(owner, nm, ds):
         k = owner

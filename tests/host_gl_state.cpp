@@ -455,6 +455,7 @@ const char* en(GLenum v) {
         case GL_PREVIOUS: return "PREVIOUS";
         case GL_CONSTANT: return "CONSTANT";
         case GL_EYE_LINEAR: return "EYE_LINEAR";
+        case GL_FLOAT: return "FLOAT";
         case GL_MODELVIEW: return "MODELVIEW";
         default: return "?";
     }
@@ -481,6 +482,28 @@ void dump_defaults() {
     pb("NORMAL ARRAY", s.client & kClientNormal);
     pb("COLOR ARRAY", s.client & kClientColor);
     pb("TEXTURE COORD ARRAY", s.client & kClientTexCoord0);
+    // S5 vertex arrays (texcoord arrays: every unit like unit 0)
+    const char* an[kArrayCount] = {"VERTEX ARRAY", "NORMAL ARRAY", "COLOR ARRAY", "TEXTURE COORD ARRAY"};
+    for (int i = 0; i < 4; ++i) {
+        char k[64];
+        const ArrayPointer& a = s.arrays[i];
+        if (i != kArrayNormal) {
+            std::snprintf(k, sizeof k, "%s SIZE", an[i]);
+            std::printf("%s = %d\n", k, a.size);
+        }
+        std::snprintf(k, sizeof k, "%s TYPE", an[i]);
+        pe(k, a.type);
+        std::snprintf(k, sizeof k, "%s STRIDE", an[i]);
+        std::printf("%s = %d\n", k, a.stride);
+        std::snprintf(k, sizeof k, "%s POINTER", an[i]);
+        std::printf("%s = %d\n", k, int(a.pointer));
+        std::snprintf(k, sizeof k, "%s BUFFER BINDING", an[i]);
+        std::printf("%s = %u\n", k, a.buffer);
+    }
+    for (int u = 1; u < kUnits; ++u)
+        if (std::memcmp(&s.arrays[kArrayTexCoord0 + u], &s.arrays[kArrayTexCoord0], sizeof(ArrayPointer)) != 0)
+            std::printf("TEXCOORD ARRAY %d DIFFERS\n", u);
+    std::printf("ARRAY BUFFER BINDING = %u\n", s.array_buffer);
     pe("MATRIX MODE", s.matrix_mode);
     pf("MODELVIEW MATRIX", s.modelview[0].m, 16);
     pf("PROJECTION MATRIX", s.projection[0].m, 16);

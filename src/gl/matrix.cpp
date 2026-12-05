@@ -4,6 +4,7 @@
 #include <numbers>
 
 #include "gl/entry.hpp"
+#include "gl/geometry.hpp"
 
 namespace orionvk::gl {
 
@@ -123,10 +124,15 @@ ORIONVK_GL_API void glLoadIdentity() {
     s.dirty |= t.bit;
 }
 
+void orionvk::gl::matrix_mult(State& s, const GLfloat* m) {
+    float* c = current(s);
+    mat_mul(c, c, m);  // m is the caller's buffer or a list's copy, never one of our stacks
+}
+
 ORIONVK_GL_API void glMultMatrixf(const GLfloat* m) {
     State& s = ORIONVK_GL_CTX();
-    float* c = current(s);
-    mat_mul(c, c, m);  // m is the caller's buffer, never one of our stacks
+    if (s.compiling) [[unlikely]] return list_mult(s, m);  // D57
+    matrix_mult(s, m);
 }
 
 ORIONVK_GL_API void glOrtho(GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble n, GLdouble f) {
@@ -176,18 +182,28 @@ ORIONVK_GL_API void glScaled(GLdouble x, GLdouble y, GLdouble z) {
     scale(ORIONVK_GL_CTX(), float(x), float(y), float(z));
 }
 
-ORIONVK_GL_API void glPushMatrix() {
-    State& s = ORIONVK_GL_CTX();
+void orionvk::gl::matrix_push(State& s) {
     const Top t = top(s);
-    if (*t.depth == kMatrixDepth - 1) return ORIONVK_GL_ERROR(s, GL_STACK_OVERFLOW);
+    if (*t.depth == kMatrixDepth - 1) return set_error(s, GL_STACK_OVERFLOW, "glPushMatrix");
     t.stack[*t.depth + 1] = t.stack[*t.depth];
     ++*t.depth;
 }
 
-ORIONVK_GL_API void glPopMatrix() {
-    State& s = ORIONVK_GL_CTX();
+void orionvk::gl::matrix_pop(State& s) {
     const Top t = top(s);
-    if (*t.depth == 0) return ORIONVK_GL_ERROR(s, GL_STACK_UNDERFLOW);
+    if (*t.depth == 0) return set_error(s, GL_STACK_UNDERFLOW, "glPopMatrix");
     --*t.depth;
     s.dirty |= t.bit;
+}
+
+ORIONVK_GL_API void glPushMatrix() {
+    State& s = ORIONVK_GL_CTX();
+    if (s.compiling) [[unlikely]] return list_push(s);  // D57
+    matrix_push(s);
+}
+
+ORIONVK_GL_API void glPopMatrix() {
+    State& s = ORIONVK_GL_CTX();
+    if (s.compiling) [[unlikely]] return list_pop(s);  // D57
+    matrix_pop(s);
 }
