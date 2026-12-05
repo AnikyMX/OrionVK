@@ -246,6 +246,12 @@ int main() {
     CHECK(eglQuerySurface(dpy, pb64, EGL_WIDTH, &v) && v == 64);
     CHECK(eglQuerySurface(dpy, pb64, EGL_HEIGHT, &v) && v == 48);
     CHECK(eglQuerySurface(dpy, pb1, EGL_WIDTH, &v) && v == 1);
+    // S4: GL state of the current context, viewport from the draw surface at first make-current
+    // (glspec30 2.12.1), renderer string from the Vulkan device (D14).
+    CHECK(gl::cur == &static_cast<egl::Context*>(ctx1)->gl);
+    CHECK(gl::cur->viewport[2] == 64 && gl::cur->viewport[3] == 48);
+    CHECK(std::strcmp(gl::device.renderer, vk::core.props.deviceName) == 0 && gl::device.renderer[0]);
+    CHECK(gl::device.max_vertex_attribs == static_cast<gl::GLint>(vk::core.props.limits.maxVertexInputAttributes));
     CHECK(eglQuerySurface(dpy, pb64, EGL_SWAP_BEHAVIOR, &v) && v == EGL_BUFFER_DESTROYED);
     CHECK_EGL(eglQuerySurface(dpy, pb64, 0x1234, &v), EGL_FALSE, EGL_BAD_ATTRIBUTE);
     CHECK_EGL(eglSwapInterval(dpy, 0), EGL_TRUE, EGL_SUCCESS);
@@ -334,6 +340,7 @@ int main() {
     CHECK(egl::g.vk_alive);
     CHECK(eglSwapBuffers(dpy, pb64) == EGL_FALSE);  // display not initialized
     CHECK_EGL(eglReleaseThread(), EGL_TRUE, EGL_SUCCESS);
+    CHECK(gl::cur == nullptr);  // D45: nothing current, no GL state
     CHECK(!egl::g.vk_alive && vk::core.device == VK_NULL_HANDLE);
     CHECK(egl::g.surfaces == nullptr && egl::g.contexts == nullptr);
     CHECK_EGL(eglTerminate(dpy), EGL_TRUE, EGL_SUCCESS);  // already terminated: no-op
@@ -345,6 +352,7 @@ int main() {
     pb64 = eglCreatePbufferSurface(dpy, cfg, pb64_attr);
     CHECK(ctx1 && pb64);
     CHECK(eglMakeCurrent(dpy, pb64, pb64, ctx1));
+    CHECK(gl::cur == &static_cast<egl::Context*>(ctx1)->gl && gl::cur->viewport[2] == 64);
     Readback rb2 = make_readback(4u * px64);
     CHECK(clear_and_copy(3, rb2));
     CHECK(eglSwapBuffers(dpy, pb64));

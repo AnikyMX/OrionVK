@@ -33,15 +33,17 @@ def parse_class(data):
         t = data[i]
         if t == 1: l = u2(i+1); cp[k] = ('U', data[i+3:i+3+l].decode('utf8', 'replace')); i += 3 + l
         elif t == 3: cp[k] = ('I', struct.unpack('>i', data[i+1:i+5])[0]); i += 5
-        elif t == 4: i += 5
-        elif t in (5, 6): i += 9; k += 1
+        elif t == 4: cp[k] = ('Fl', struct.unpack('>f', data[i+1:i+5])[0]); i += 5
+        elif t == 5: cp[k] = ('J', struct.unpack('>q', data[i+1:i+9])[0]); i += 9; k += 1
+        elif t == 6: cp[k] = ('Dd', struct.unpack('>d', data[i+1:i+9])[0]); i += 9; k += 1
         elif t == 7: cp[k] = ('C', u2(i+1)); i += 3
         elif t == 8: cp[k] = ('S', u2(i+1)); i += 3
         elif t in (16, 19, 20): i += 3
         elif t in (9, 10, 11): cp[k] = ({9: 'F', 10: 'M', 11: 'IM'}[t], u2(i+1), u2(i+3)); i += 5
         elif t == 12: cp[k] = ('NT', u2(i+1), u2(i+3)); i += 5
         elif t == 15: i += 4
-        elif t in (17, 18): i += 5
+        elif t == 17: i += 5
+        elif t == 18: cp[k] = ('Indy', u2(i+1), u2(i+3)); i += 5
         else: raise ValueError(t)
         k += 1
     c = Cls(); c.cp = cp
@@ -57,6 +59,8 @@ def parse_class(data):
                 an = utf(u2(i)); al = u4(i+2)
                 if want_code and an == 'Code':
                     cl = u4(i+10); code = data[i+14:i+14+cl]
+                elif not want_code and an == 'ConstantValue':
+                    code = cp[u2(i+6)]  # fields: the ConstantValue constant-pool entry
                 i += 6 + al
             out[(utf(nm), utf(ds))] = (acc, code)
         return out, i

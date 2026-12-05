@@ -1,0 +1,73 @@
+#pragma once
+// Prototypes of the implemented GL entry points. Included by their definitions (an extern "C"
+// signature mismatch is then a compile error) and by tests. tools/check_gl_abi.py checks every
+// prototype against the ABI column of docs/gl_exports.txt.
+#include "gl/enums.hpp"
+
+namespace orionvk::gl {
+extern "C" {
+
+// S4: state (state.cpp)
+void glEnable(GLenum cap);
+void glDisable(GLenum cap);
+void glEnableClientState(GLenum array);
+void glDisableClientState(GLenum array);
+void glActiveTexture(GLenum texture);
+void glClientActiveTexture(GLenum texture);
+void glAlphaFunc(GLenum func, GLfloat ref);
+void glBlendFunc(GLenum sfactor, GLenum dfactor);
+void glBlendFuncSeparate(GLenum src_rgb, GLenum dst_rgb, GLenum src_alpha, GLenum dst_alpha);
+void glBlendEquation(GLenum mode);
+void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a);
+void glDepthFunc(GLenum func);
+void glDepthMask(GLboolean flag);
+void glLogicOp(GLenum opcode);
+void glCullFace(GLenum mode);
+void glPolygonMode(GLenum face, GLenum mode);
+void glPolygonOffset(GLfloat factor, GLfloat units);
+void glLineWidth(GLfloat width);
+void glShadeModel(GLenum mode);
+void glFogf(GLenum pname, GLfloat param);
+void glFogi(GLenum pname, GLint param);
+void glFogfv(GLenum pname, const GLfloat* params);
+void glLightfv(GLenum light, GLenum pname, const GLfloat* params);
+void glLightModelfv(GLenum pname, const GLfloat* params);
+void glColorMaterial(GLenum face, GLenum mode);
+void glTexEnvi(GLenum target, GLenum pname, GLint param);
+void glTexEnvf(GLenum target, GLenum pname, GLfloat param);
+void glTexEnvfv(GLenum target, GLenum pname, const GLfloat* params);
+void glTexGeni(GLenum coord, GLenum pname, GLint param);
+void glTexGenfv(GLenum coord, GLenum pname, const GLfloat* params);
+void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
+void glClearDepth(GLdouble depth);
+void glViewport(GLint x, GLint y, GLsizei width, GLsizei height);
+void glPixelStorei(GLenum pname, GLint param);
+void glColor4f(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
+void glNormal3f(GLfloat x, GLfloat y, GLfloat z);
+void glTexCoord2f(GLfloat s, GLfloat t);
+void glMultiTexCoord2f(GLenum target, GLfloat s, GLfloat t);
+void glPushAttrib(GLbitfield mask);
+void glPopAttrib();
+
+// S4: matrices (matrix.cpp)
+void glMatrixMode(GLenum mode);
+void glLoadIdentity();
+void glMultMatrixf(const GLfloat* m);
+void glOrtho(GLdouble left, GLdouble right, GLdouble bottom, GLdouble top, GLdouble near_val, GLdouble far_val);
+void glRotatef(GLfloat angle, GLfloat x, GLfloat y, GLfloat z);
+void glTranslatef(GLfloat x, GLfloat y, GLfloat z);
+void glTranslated(GLdouble x, GLdouble y, GLdouble z);
+void glScalef(GLfloat x, GLfloat y, GLfloat z);
+void glScaled(GLdouble x, GLdouble y, GLdouble z);
+void glPushMatrix();
+void glPopMatrix();
+
+// S4: queries (query.cpp)
+GLenum glGetError();
+const GLubyte* glGetString(GLenum name);
+const GLubyte* glGetStringi(GLenum name, GLuint index);
+void glGetIntegerv(GLenum pname, GLint* data);
+void glGetFloatv(GLenum pname, GLfloat* data);
+
+}  // extern "C"
+}  // namespace orionvk::gl

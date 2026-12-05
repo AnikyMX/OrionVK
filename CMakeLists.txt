@@ -88,7 +88,14 @@ function(orionvk_settings tgt)
   target_compile_options(${tgt} PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
 endfunction()
 
+# GL state (S4): CPU only, no Vulkan.
+set(GL_STATE_SOURCES
+  src/gl/state.cpp
+  src/gl/matrix.cpp
+  src/gl/query.cpp)
+
 set(VK_CORE_SOURCES
+  ${GL_STATE_SOURCES}
   src/core/trap.cpp
   src/vk/dispatch.cpp
   src/vk/core.cpp
@@ -128,4 +135,16 @@ else()
   add_test(NAME host_egl COMMAND host_egl)
   set_tests_properties(host_egl PROPERTIES ENVIRONMENT
     "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
+  # S4 (D47): GL state on the CPU, plus two Python cross-references against the sources of truth.
+  add_executable(host_gl_state tests/host_gl_state.cpp ${GL_STATE_SOURCES})
+  orionvk_settings(host_gl_state)
+  add_test(NAME host_gl_state COMMAND host_gl_state)
+  add_test(NAME gl_enums_vs_lwjgl COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/check_gl_enums.py
+           ${CMAKE_SOURCE_DIR}/src/gl/enums.hpp ${CMAKE_SOURCE_DIR}/third_party/lwjgl/3.3.3)
+  add_test(NAME gl_abi_vs_exports COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/check_gl_abi.py
+           ${CMAKE_SOURCE_DIR}/src/gl/api.hpp ${CMAKE_SOURCE_DIR}/docs/gl_exports.txt)
+  add_test(NAME gl_accept_vs_bytecode COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/check_gl_accept.py
+           $<TARGET_FILE:host_gl_state> ${CMAKE_SOURCE_DIR}/docs/gl_args_1.12.2.txt)
+  add_test(NAME gl_defaults_vs_spec COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/check_gl_defaults.py
+           $<TARGET_FILE:host_gl_state> ${CMAKE_SOURCE_DIR}/third_party/khronos/glspec30.pdf)
 endif()

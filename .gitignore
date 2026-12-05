@@ -1,5 +1,6 @@
 third_party/mc/
 third_party/lwjgl/
+third_party/khronos/
 *.part
 /build*/
 __pycache__/

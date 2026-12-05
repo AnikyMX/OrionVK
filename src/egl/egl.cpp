@@ -14,6 +14,7 @@
 #endif
 
 #include "core/log.hpp"
+#include "gl/state.hpp"
 
 namespace orionvk::egl {
 
@@ -186,6 +187,8 @@ void release_unbound(Surface* s) {
 #endif
 }
 
+VkExtent2D logical_extent(const Surface* s);
+
 void teardown() {
     while (g.surfaces) free_surface(g.surfaces);
     while (g.contexts) free_context(g.contexts);
@@ -203,6 +206,7 @@ void unbind() {
     Surface* orr = g.read;
     Context* oc = g.ctx;
     g.ctx = nullptr;
+    gl::cur = nullptr;  // D45
     g.draw = g.read = nullptr;
     release_unbound(od);
     if (orr != od) release_unbound(orr);
@@ -212,6 +216,9 @@ void unbind() {
 
 void bind(Context* c, Surface* d, Surface* r) {
     Context* oc = g.ctx;
+    const VkExtent2D e = logical_extent(d);  // GL viewport starts at the surface size (glspec30 2.12.1)
+    gl::on_make_current(c->gl, static_cast<std::int32_t>(e.width), static_cast<std::int32_t>(e.height));
+    gl::cur = &c->gl;
     if (oc && d == g.draw && r == g.read) {  // context switch only: the frame continues
         g.ctx = c;
         if (oc != c && oc->destroy_pending) free_context(oc);
@@ -328,6 +335,18 @@ VkExtent2D logical_extent(const Surface* s) {
     return s->extent;
 }
 
+// D14 renderer string and D49 limits for the GL queries.
+void capture_device_info() {
+    static_assert(sizeof gl::device.renderer >= VK_MAX_PHYSICAL_DEVICE_NAME_SIZE);
+    const VkPhysicalDeviceProperties& p = vk::core.props;
+    std::memcpy(gl::device.renderer, p.deviceName, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE);
+    gl::device.renderer[sizeof gl::device.renderer - 1] = '\0';
+    const auto clamp_int = [](std::uint32_t v) { return static_cast<gl::GLint>(v > INT_MAX ? INT_MAX : v); };
+    gl::device.max_vertex_attribs = clamp_int(p.limits.maxVertexInputAttributes);
+    gl::device.max_array_texture_layers = clamp_int(p.limits.maxImageArrayLayers);
+    gl::device.max_uniform_components = clamp_int(p.limits.maxUniformBufferRange / 4);
+}
+
 }  // namespace
 
 bool default_target(Surface* s, DefaultTarget& out) {
@@ -373,6 +392,7 @@ EGLBoolean EGLAPIENTRY eglInitialize(EGLDisplay dpy, EGLint* major, EGLint* mino
             return fail(EGL_NOT_INITIALIZED, EGL_FALSE);
         }
         g.vk_alive = true;
+        capture_device_info();
     }
     g.initialized = true;
     if (major) *major = 1;
@@ -477,6 +497,7 @@ EGLContext EGLAPIENTRY eglCreateContext(EGLDisplay dpy, EGLConfig config, EGLCon
     }
     Context* c = new (std::nothrow) Context{};
     if (!c) return fail(EGL_BAD_ALLOC, EGL_NO_CONTEXT);
+    gl::init_state(c->gl);
     c->api = g.api ? g.api : EGL_OPENGL_ES_API;  // EGL's initial API is OpenGL ES
     c->client_version = version;
     c->next = g.contexts;

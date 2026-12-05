@@ -26,6 +26,7 @@ game did not ask for.
 | Minecraft `1.12.2.jar` | `third_party/mc/1.12.2.jar` (gitignored) | SHA1 `0f275bc1547d01fa5f56ba34bdc87d981ee12daf` |
 | ZalithLauncher2 LWJGL **3.3.3 runtime** (exactly what the game loads) | `third_party/lwjgl/3.3.3/*.jar` (gitignored), from `ZalithLauncher/src/main/assets/app_runtime/lwjgl/3.3.3/` | ZalithLauncher2 commit `8a199613428f31df36acbe15b9b0474a46f38c55`; `lwjgl-3.3.3-merged-modules.jar` SHA1 `d3793a70…` |
 | EGL headers `EGL/egl.h`, `EGL/eglplatform.h`, `KHR/khrplatform.h` (D31) | NDK r30 sysroot `usr/include` (not copied into the repo; CMake checks the SHA1 and, for host builds, copies the three files from `ORIONVK_NDK`) | `egl.h 76ae5221…` (generated 20240715), `eglplatform.h 6b208168…`, `khrplatform.h f9a24ab3…` |
+| OpenGL 3.0 specification (`glspec30.pdf`, Sept 23 2008) (D48) | `third_party/khronos/glspec30.pdf` (gitignored); read with `pdftotext -layout` | KhronosGroup/OpenGL-Registry commit `6af574a14089ccfee87efe230ebcdd8742859813`, SHA1 `9d20fb0d…` (registry.khronos.org is behind a Cloudflare JS challenge; the raw GitHub URL is used) |
 | LWJGL 3.3.3 Android natives, arm64-v8a | `third_party/lwjgl/3.3.3/natives/arm64-v8a/*.so` (gitignored), extracted from `ZalithLauncher/libs/lwjgl-3.3.3-natives-release.aar` (SHA1 `8fece7f9…`) | same commit; `liblwjgl_opengl.so` SHA1 `de71acbf…` |
 
 `scripts/fetch_sources.sh` downloads the gitignored ones and verifies every SHA1. Run it first.
@@ -54,6 +55,19 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 - `tools/gen_vk_dispatch.py src/vk/vk_functions.txt third_party/vulkan/include <out.inc>` — Vulkan
   dispatch X-macro lists (run by CMake). Fails if a name has no `PFN_` typedef in the pinned headers;
   level (global/instance/device) comes from the typedef's first parameter.
+- `tools/gl_args.py <game.jar> <lwjgl_dir> docs/gl_exports.txt docs/gl_args_1.12.2.txt` — constant arguments
+  reaching every native GL function (whole-program abstract interpretation of game + LWJGL bytecode:
+  parameters, fields, return values and int arithmetic resolved per SCC; `JNI.callXxx` through
+  `getFunctionAddress("gl…")` pointers; loop-carried values and anything unresolved reported as `?` with the
+  creating method). Enum names come from LWJGL's own `GL_*` constant fields. Deterministic across hash seeds.
+- `tools/check_gl_enums.py` (every `GL_*` value in `src/gl/enums.hpp` = LWJGL constant field),
+  `tools/check_gl_abi.py` (every prototype in `src/gl/api.hpp` = REAL ABI in `docs/gl_exports.txt`),
+  `tools/check_gl_accept.py` (enums each S4 entry point accepts, swept over [-1, 0xFFFF] = the
+  bytecode constants ± listed deltas with reasons), `tools/check_gl_defaults.py` (initial state =
+  glspec30 tables/prose; needs `pdftotext`). All four run in `ctest`.
+- `tests/host_gl_state.cpp` — CPU-only test of the GL state layer (D47): enables/errors/dirty bits,
+  matrices vs a double reference written from glspec30 2.12.2, light position / eye plane transforms,
+  color material, push/pop attrib, queries; `--accepted` / `--defaults` feed the Python checks.
 - `tests/host_egl.cpp` — host test of the EGL shim (D40) on lavapipe + validation: the 20 names through
   `eglGetProcAddress`, `pojavTerminate` on `EGL_NO_DISPLAY`, config/context/pbuffer lifecycle, the
   one-GL-thread rule, frames ended by pbuffer swaps with readback, deferred destroy, terminate while
@@ -129,6 +143,24 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   `eglSwapBuffers` failing with `EGL_BAD_SURFACE` makes Zalith wait 750 ms and fall back to a 1x1 pbuffer.
 - NDK r30, `--target=aarch64-linux-android26`: `thread_local` compiles to `__emutls_get_address`
   calls; android29 uses `TPIDR_EL0` directly (objdump of a test TU). Basis of D29.
+- S4 constant-argument facts (`docs/gl_args_1.12.2.txt`): glEnable caps = CULL_FACE, LIGHTING,
+  COLOR_MATERIAL, FOG, DEPTH_TEST, NORMALIZE, ALPHA_TEST, BLEND, COLOR_LOGIC_OP, TEXTURE_GEN_S/T/R/Q,
+  TEXTURE_2D, POLYGON_OFFSET_LINE/FILL, RESCALE_NORMAL, LIGHT0..7 (`bus.<clinit>` / `bus$q$1.a` loop i < 8);
+  glPushAttrib only 0x2040; matrix modes MODELVIEW/PROJECTION/TEXTURE; units TEXTURE0..2 in code plus
+  `ccx.b/c` looping TEXTURE0 + i over post-shader samplers (vanilla programs: at most 2 samplers).
+  GL-invalid values 1.12.2 can send: `glActiveTexture(0)` (`bus$q$1.a`), blend factor -1 (`ccv.a`, unknown
+  JSON name), `glTexGen(coord, OBJECT_LINEAR, …)` as pname, `glFogi(FOG_DISTANCE_MODE_NV)` (only with the NV
+  extension). glGetIntegerv: 0x821B/C/D/E + 0x9126 from LWJGL; VIEWPORT (ActiveRenderInfo) and six MAX_*
+  (snooper `bib.b`) from the game; glGetFloatv MODELVIEW/PROJECTION_MATRIX.
+- Vendor string effect in 1.12.2: `cii.a` ("nvidia") is written, never read; `cii.b` ("ati") only feeds
+  `cii.Q`, never read. GL strings are display-only (F3, crash report).
+- LWJGL `GL.createCapabilities` (bytecode): `glGetError` must be 0 first; MAJOR via glGetIntegerv, MINOR if
+  no error and major >= 3, else parse `glGetString(VERSION)`; >= 3.0 → NUM_EXTENSIONS + glGetStringi loop;
+  CONTEXT_FLAGS bit 0 = forward compatible; PROFILE_MASK only for >= 3.2.
+- glspec30 semantics used in S4: light POSITION transformed by the modelview when specified (2.19.1);
+  EYE_PLANE = p M^-1 (2.12.4); ColorMaterial tracks the current color while enabled, values persist
+  (2.19.3); AlphaFunc ref / ClearColor / ClearDepth are clampf/clampd (table 2.2); initial viewport =
+  window size, 0 without a window (2.12.1); attribute groups `lighting` / `enable` from the chapter 6 tables.
 - `vulkan.h` includes `vulkan_android.h` only under `VK_USE_PLATFORM_ANDROID_KHR`;
   `vkCreateAndroidSurfaceKHR` is **not** in `vulkan_core.h`; it is in `vulkan_android.h`
   (`VK_KHR_ANDROID_SURFACE_SPEC_VERSION 6`).
@@ -199,14 +231,36 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 - D39 `eglSwapBuffers` → `EGL_BAD_SURFACE` only for `VK_ERROR_SURFACE_LOST_KHR` or a swapchain that
   cannot be rebuilt; OUT_OF_DATE / SUBOPTIMAL / zero size are handled internally.
 - D40 S3 host tests: pbuffer path + error paths on lavapipe; window path compiled only until S9.
+- D14 `glGetString`: VENDOR `"OrionVK"`, RENDERER = `VkPhysicalDeviceProperties::deviceName`, VERSION `"3.0"`.
+  `glGetIntegerv`: MAJOR_VERSION 3, MINOR_VERSION 0, NUM_EXTENSIONS 0, CONTEXT_FLAGS 0 (not forward-compatible,
+  so LWJGL loads the fixed-function entry points). `glGetStringi` is never reached (0 extensions).
+- D41 4 texture units (bindings + fixed-function per-unit state); `MAX_TEXTURE_IMAGE_UNITS` =
+  `MAX_VERTEX_TEXTURE_IMAGE_UNITS` = 4; a unit outside 0..3 → `GL_INVALID_ENUM`.
+- D42 GL error model: an enum outside the verified set → `GL_INVALID_ENUM` and the call is ignored; matrix /
+  attrib stack overflow / underflow → `GL_STACK_OVERFLOW` / `GL_STACK_UNDERFLOW`; the first error is sticky
+  until `glGetError`. No INVALID_OPERATION checks inside glBegin/glEnd, no INVALID_VALUE range checks.
+  Debug builds log the first occurrence of each error.
+- D43 Matrices: float (double arguments converted to float first); stack depth 32 for modelview,
+  projection and each unit's texture stack.
+- D44 `glPushAttrib`: only `GL_ENABLE_BIT` and `GL_LIGHTING_BIT` are saved (the only mask 1.12.2 sends is
+  0x2040); attrib stack depth 16; other bits are not saved (Debug logs once).
+- D45 No current context is not checked in Release: GL entry points read one global `gl::cur` set by
+  `eglMakeCurrent` (D29). Debug builds abort with the function name.
+- D46 Setters compare against the stored value; only a change writes it and sets the block's dirty bit
+  (S6 rebuilds pipeline keys from the dirty mask).
+- D48 The OpenGL 3.0 specification is a source of truth (GL default state, semantics); pinned above.
+- D49 `glGetIntegerv` answers from Vulkan limits (snooper only): MAX_VERTEX_ATTRIBS = `maxVertexInputAttributes`,
+  MAX_ARRAY_TEXTURE_LAYERS = `maxImageArrayLayers`, MAX_FRAGMENT/VERTEX_UNIFORM_COMPONENTS =
+  `maxUniformBufferRange / 4` (each clamped to INT32_MAX); captured at `eglInitialize` with the renderer string.
+- D47 S4 scope = state setters, current attributes outside Begin/End, matrices, push/pop attrib, glGet*,
+  glGetError; host test `tests/host_gl_state.cpp` (CPU only); `tools/gl_args.py` output committed at
+  `docs/gl_args_1.12.2.txt`.
 
 ## Open decisions (ask before the session that needs them)
 
 - D7 GLSL path (ARBShaderObjects/GL20 used by 1.12.2): runtime GLSL→SPIR-V compiler or precompiled set?
 - D8 Packaging: Zalith renderer plugin v2 APK vs. side-loaded libs (rendererId must start with
   `opengles` to get the EGL bridge).
-- D14 Strings reported by `glGetString` (GL_VENDOR / GL_RENDERER / GL_VERSION; 1.12.2 checks the vendor
-  for "nvidia"/"ati") and the exact `glGetIntegerv` answers for 0x821B/0x821C/0x821D/0x821E (S4).
 
 ## Session plan
 
@@ -220,7 +274,7 @@ cmake --build build
 ```
 Host tests (D27; needs `mesa-vulkan-drivers`, optionally `vulkan-validationlayers`):
 ```
-cmake -G Ninja -B build-host -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++ -DORIONVK_NDK=$NDK
+cmake -G Ninja -B build-host -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++ -DORIONVK_NDK=$NDK  # + pdftotext
 cmake --build build-host && ctest --test-dir build-host --output-on-failure
 ```
 Implementing a REAL GL function = adding a strong `extern "C"` definition with the ABI in
@@ -232,7 +286,7 @@ Implementing a REAL GL function = adding a strong `extern "C"` definition with t
 | S1 | Export surface (done) | Exact native `gl*` names reached via LWJGL 3.3.3 (incl. what `GL.createCapabilities` requires) + EGL set → `docs/abi_surface.md`, generated by a tool. Build skeleton (D5) |
 | S2 | Vulkan core (done) | `src/vk/`: dispatch (D15), core instance/device/VMA (D17/D18/D25), depth target (D23/D28), frame ring + streaming arena (D16), swapchain + pre-rotation (D19–D21, D24, D26). Host-tested on lavapipe; Android swapchain/pre-rotation orientation unverified until S9 |
 | S3 | EGL shim (done) | `src/egl/`: the 20 EGL functions (D29–D39), `egl::default_target` for the GL layer, pbuffer frames; Swapchain `lost`/`take_wait`; FrameRing skips the fence wait after a failed submit. Host-tested (D40); window path unverified until S9 |
-| S4 | GL state decomposition | Packed state blocks, matrix stacks, enable/disable, push/pop attrib, error model |
+| S4 | GL state decomposition (done) | `src/gl/`: state blocks + dirty bits (D46), enables, client enables, fixed-function state, matrices (D43), push/pop attrib (D44), errors (D42), glGet* (D14, D41, D49); `gl::cur` wired into EGL bind (D45). `tools/gl_args.py` + four Python cross-checks; GL 3.0 spec pinned (D48) |
 | S5 | Geometry | Immediate mode, client arrays, VBOs, display lists, GL_QUADS → indices, streaming buffers |
 | S6 | Fixed-function emulation | Pipeline keys + cache, specialized SPIR-V (alpha test, fog, texenv, lighting, texgen) |
 | S7 | Textures & framebuffers | TexImage/SubImage/Copy/Read/GetTexImage, FBO (GL30/ARB/EXT), renderbuffers |

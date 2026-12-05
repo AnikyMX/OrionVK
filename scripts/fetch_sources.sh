@@ -43,4 +43,8 @@ with zipfile.ZipFile(src) as z:
         if i.filename.startswith(pre) and i.filename.endswith('.so'):
             with open(os.path.join(dst, i.filename[len(pre):]), 'wb') as f: f.write(z.read(i))
 PY
+# OpenGL 3.0 specification (decision D48): default state values and GL semantics
+GL_REG_COMMIT=6af574a14089ccfee87efe230ebcdd8742859813
+fetch "https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/$GL_REG_COMMIT/specs/gl/glspec30.pdf" \
+      "$TP/khronos/glspec30.pdf" 9d20fb0d25b0658afdb26943ffa1871499463db4
 echo "OK: sources of truth verified"

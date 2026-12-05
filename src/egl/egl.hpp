@@ -13,6 +13,7 @@
 
 #include <EGL/egl.h>
 
+#include "gl/state.hpp"
 #include "vk/core.hpp"
 #include "vk/frame.hpp"
 #include "vk/prerotate.hpp"
@@ -27,7 +28,7 @@ struct Context {
     EGLenum api;            // API bound when created (EGL_OPENGL_API or EGL_OPENGL_ES_API, D36)
     EGLint client_version;  // EGL_CONTEXT_CLIENT_VERSION / MAJOR_VERSION as given (D36: any)
     bool destroy_pending;   // eglDestroyContext while current: freed when released
-    // GL state blocks are added by S4.
+    gl::State gl;           // S4: this context's GL state (gl::cur points here while current)
 };
 
 enum class SurfaceKind : std::uint8_t { Window, Pbuffer };
