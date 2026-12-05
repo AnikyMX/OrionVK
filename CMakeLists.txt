@@ -1,20 +1,25 @@
 # OrionVK — decisions D5 (NDK r30, CMake, minSdk 26, arm64-v8a, C++23, no exceptions/RTTI,
-# c++_static) and D8 (one library: liborionvk.so).
-# Configure:
+# c++_static), D8a/D8b (one library: liborionvk.so), D27 (host tests with Mesa lavapipe).
+# Android:
 #   cmake -G Ninja -B build \
 #     -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
 #     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static \
 #     -DCMAKE_BUILD_TYPE=Release
+# Host tests (no toolchain file):
+#   cmake -G Ninja -B build-host -DCMAKE_BUILD_TYPE=Debug && cmake --build build-host
+#   ctest --test-dir build-host --output-on-failure
 cmake_minimum_required(VERSION 3.22)
 project(orionvk LANGUAGES CXX)
 
-if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
+if(ANDROID AND NOT ANDROID_ABI STREQUAL "arm64-v8a")
   message(FATAL_ERROR "OrionVK builds arm64-v8a only (D5); got '${ANDROID_ABI}'")
 endif()
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
+# ---- generated sources ------------------------------------------------------------------------
 set(GEN_DIR ${CMAKE_BINARY_DIR}/generated)
+set(VK_INC ${CMAKE_SOURCE_DIR}/third_party/vulkan/include)
 add_custom_command(
   OUTPUT ${GEN_DIR}/gl_proc_table.inc
   COMMAND ${CMAKE_COMMAND} -E make_directory ${GEN_DIR}
@@ -22,25 +27,65 @@ add_custom_command(
           ${CMAKE_SOURCE_DIR}/docs/gl_exports.txt ${GEN_DIR}/gl_proc_table.inc
   DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_proc_table.py ${CMAKE_SOURCE_DIR}/docs/gl_exports.txt
   COMMENT "Generating glXGetProcAddress perfect hash table")
+add_custom_command(
+  OUTPUT ${GEN_DIR}/vk_dispatch.inc
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${GEN_DIR}
+  COMMAND Python3::Interpreter -I ${CMAKE_SOURCE_DIR}/tools/gen_vk_dispatch.py
+          ${CMAKE_SOURCE_DIR}/src/vk/vk_functions.txt ${VK_INC} ${GEN_DIR}/vk_dispatch.inc
+  DEPENDS ${CMAKE_SOURCE_DIR}/tools/gen_vk_dispatch.py ${CMAKE_SOURCE_DIR}/src/vk/vk_functions.txt
+          ${VK_INC}/vulkan/vulkan_core.h ${VK_INC}/vulkan/vulkan_android.h
+  COMMENT "Generating Vulkan dispatch lists from the pinned headers")
 
-add_library(orionvk SHARED
+# ---- common settings --------------------------------------------------------------------------
+function(orionvk_settings tgt)
+  set_target_properties(${tgt} PROPERTIES
+    CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  # BEFORE: the pinned v1.1.130 headers must win over the NDK sysroot's (static_assert in dispatch.hpp).
+  target_include_directories(${tgt} BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src ${GEN_DIR} ${VK_INC})
+  target_include_directories(${tgt} SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/vma/include)
+  target_compile_definitions(${tgt} PRIVATE VK_NO_PROTOTYPES)
+  if(ANDROID)
+    target_compile_definitions(${tgt} PRIVATE VK_USE_PLATFORM_ANDROID_KHR
+                               ORIONVK_VULKAN_LIB="libvulkan.so")
+  else()
+    target_compile_definitions(${tgt} PRIVATE ORIONVK_VULKAN_LIB="libvulkan.so.1")
+  endif()
+  # D18: validation/debug-utils support only in Debug builds.
+  target_compile_definitions(${tgt} PRIVATE $<IF:$<CONFIG:Debug>,ORIONVK_VK_DEBUG=1,ORIONVK_VK_DEBUG=0>)
+  target_compile_options(${tgt} PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
+endfunction()
+
+set(VK_CORE_SOURCES
   src/core/trap.cpp
-  src/gl/proc_table.cpp
-  ${GEN_DIR}/gl_proc_table.inc)
+  src/vk/dispatch.cpp
+  src/vk/core.cpp
+  src/vk/arena.cpp
+  src/vk/frame.cpp
+  src/vk/vma.cpp
+  ${GEN_DIR}/vk_dispatch.inc)
+# VMA is not -Wall -Wextra clean (D17b): its implementation TU is built without warnings.
+set_source_files_properties(src/vk/vma.cpp PROPERTIES COMPILE_OPTIONS "-w;-Wno-error")
 
-set_target_properties(orionvk PROPERTIES
-  CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
-  CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-
-target_include_directories(orionvk PRIVATE src ${GEN_DIR}
-  ${CMAKE_SOURCE_DIR}/third_party/vulkan/include)
-
-target_compile_options(orionvk PRIVATE
-  -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
-
-target_link_options(orionvk PRIVATE
-  -Wl,--version-script=${CMAKE_SOURCE_DIR}/src/orionvk.map
-  -Wl,--no-undefined -Wl,--gc-sections -Wl,-z,defs)
-set_property(TARGET orionvk APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/src/orionvk.map)
-
-target_link_libraries(orionvk PRIVATE log)
+if(ANDROID)
+  add_library(orionvk SHARED
+    ${VK_CORE_SOURCES}
+    src/vk/swapchain.cpp
+    src/gl/proc_table.cpp
+    ${GEN_DIR}/gl_proc_table.inc)
+  orionvk_settings(orionvk)
+  target_link_options(orionvk PRIVATE
+    -Wl,--version-script=${CMAKE_SOURCE_DIR}/src/orionvk.map
+    -Wl,--no-undefined -Wl,--gc-sections -Wl,-z,defs)
+  set_property(TARGET orionvk APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/src/orionvk.map)
+  target_link_libraries(orionvk PRIVATE android log dl)
+else()
+  enable_testing()
+  add_executable(host_vk_core tests/host_vk_core.cpp ${VK_CORE_SOURCES})
+  orionvk_settings(host_vk_core)
+  target_link_libraries(host_vk_core PRIVATE dl)
+  add_test(NAME host_vk_core COMMAND host_vk_core)
+  # Synchronization validation on top of the core validation layer (D18/D27).
+  set_tests_properties(host_vk_core PROPERTIES ENVIRONMENT
+    "VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT")
+endif()

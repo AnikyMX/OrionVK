@@ -50,6 +50,12 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 - `tools/gen_proc_table.py docs/gl_exports.txt <out.inc>` — perfect hash for `glXGetProcAddress`
   (run by CMake at build time).
 - `tests/host_proc_table.cpp` — host test of the lookup (all exported names found, others NULL).
+- `tools/gen_vk_dispatch.py src/vk/vk_functions.txt third_party/vulkan/include <out.inc>` — Vulkan
+  dispatch X-macro lists (run by CMake). Fails if a name has no `PFN_` typedef in the pinned headers;
+  level (global/instance/device) comes from the typedef's first parameter.
+- `tests/host_vk_core.cpp` — host test of the Vulkan core on Mesa lavapipe + Khronos validation with
+  synchronization validation (D27): instance/device/VMA, depth target, 2-frame ring, arena bump/growth
+  and contents, clear + image readback, pre-rotation rect/clip consistency. `ctest --test-dir build-host`.
 
 ## Verified facts (with how they were checked)
 
@@ -95,6 +101,16 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   `blr.<init>` (main menu) shows `title.oldgl1` if `!OpenGL20`. `GL_NV_fog_distance` read for fog.
 - Export surface (`docs/abi_surface.md`): 163 GL names reachable through JNI; under D11 →
   **122 REAL**, **248 STUB**, 42 not exported. Lookup verified on host for all 2162 GLCapabilities names.
+- NDK r30 sysroot ships Vulkan headers v**335**; `-I third_party/vulkan/include` is added BEFORE and
+  `src/vk/dispatch.hpp` has `static_assert(VK_HEADER_VERSION == 130)` (the Android build passes it).
+  NDK `libvulkan.so` stub for API 26: 148 exports, Vulkan 1.0 + `vkCreateAndroidSurfaceKHR` only.
+- Zalith `gl_bridge.c` (what our EGL must serve, S3): config attribs RGBA8888 + depth 24 +
+  `EGL_WINDOW_BIT|EGL_PBUFFER_BIT` + `EGL_OPENGL_ES2_BIT`; `EGL_NATIVE_VISUAL_ID` is passed to
+  `ANativeWindow_setBuffersGeometry(win, 0, 0, fmt)` before `eglCreateWindowSurface(win)`;
+  `eglBindAPI(EGL_OPENGL_API)` only if `POJAV_RENDERER` starts with `opengles3_desktopgl`, else
+  `EGL_OPENGL_ES_API`; context attribs `EGL_CONTEXT_CLIENT_VERSION = LIBGL_ES` (default 2); contexts
+  may share (`share_list`); on a dead window it falls back to a 1x1 `eglCreatePbufferSurface`;
+  `eglQuerySurface(EGL_WIDTH/HEIGHT)`; `eglSwapInterval` from `glfwSwapInterval`.
 - `vulkan.h` includes `vulkan_android.h` only under `VK_USE_PLATFORM_ANDROID_KHR`;
   `vkCreateAndroidSurfaceKHR` is **not** in `vulkan_core.h`; it is in `vulkan_android.h`
   (`VK_KHR_ANDROID_SURFACE_SPEC_VERSION 6`).
@@ -125,6 +141,24 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 - D12 GL lookup: export `glXGetProcAddress`; GL entry points are hidden from the dynamic symbol table.
 - D12a `glXGetProcAddress` = compile-time perfect hash (generated).
 - D13 STUB entries all point to one shared trap (log + abort).
+- D15 Vulkan loading: `dlopen("libvulkan.so")` → `vkGetInstanceProcAddr`; every device-level function
+  through `vkGetDeviceProcAddr` (no loader trampoline, no link to libvulkan). NDK API-26 `libvulkan.so`
+  stub exports only 1.0 + `vkCreateAndroidSurfaceKHR` (148 functions; no 1.1 entry points).
+- D16 2 frames in flight.
+- D17 GPU memory: VMA. D17a pinned **v3.5.0** (`vk_mem_alloc.h` SHA1 `fbf6624f…`; compiles against header
+  130 with NDK r30; v3.0.1 does not). D17b committed at `third_party/vma/` (MIT), built in its own TU
+  with `-isystem` (it is not `-Wall -Wextra` clean).
+- D18 Debug builds only: enable `VK_LAYER_KHRONOS_validation` + `VK_EXT_debug_utils` if present; Release has no code for it.
+- D19 Present mode: `eglSwapInterval(0)` → MAILBOX > IMMEDIATE > FIFO; `≥ 1` → FIFO.
+- D20 Pre-rotation: `preTransform = currentTransform`; rotation applied by us (clip space / viewport / scissor / readback).
+- D21 Default framebuffer = swapchain image directly (COLOR_ATTACHMENT + TRANSFER_SRC), no per-frame blit.
+- D22 Submit and present on the GL thread (no cross-thread queue).
+- D23 Default-framebuffer depth: `X8_D24_UNORM_PACK32` > `D32_SFLOAT` (no stencil; Zalith asks EGL depth 24).
+- D24 Swapchain color: 8-bit UNORM (`R8G8B8A8_UNORM` or `B8G8R8A8_UNORM`, whichever the surface offers).
+- D25 Device features `wideLines`, `fillModeNonSolid`, `logicOp`: enabled when supported, none required (fallback: S6).
+- D26 Swapchain image count: `max(minImageCount, 3)`, clamped to `maxImageCount`.
+- D27 Host test of the portable Vulkan core with Mesa lavapipe (container only, not a source of truth).
+- D28 Default-framebuffer depth: transient attachment in lazily-allocated memory (fallback device-local).
 
 ## Open decisions (ask before the session that needs them)
 
@@ -144,6 +178,11 @@ cmake -G Ninja -B build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchai
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
+Host tests (D27; needs `mesa-vulkan-drivers`, optionally `vulkan-validationlayers`):
+```
+cmake -G Ninja -B build-host -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++
+cmake --build build-host && ctest --test-dir build-host --output-on-failure
+```
 Implementing a REAL GL function = adding a strong `extern "C"` definition with the ABI in
 `docs/gl_exports.txt`; until then the generated weak alias routes it to the trap.
 
@@ -151,7 +190,7 @@ Implementing a REAL GL function = adding a strong `extern "C"` definition with t
 |---|---|---|
 | S0 | Setup (done) | CLAUDE.md, pinned sources, `tools/jvm_refs.py` |
 | S1 | Export surface (done) | Exact native `gl*` names reached via LWJGL 3.3.3 (incl. what `GL.createCapabilities` requires) + EGL set → `docs/abi_surface.md`, generated by a tool. Build skeleton (D5) |
-| S2 | Vulkan core | Instance/device/queues, swapchain on ANativeWindow, memory sub-allocator, frame ring, sync |
+| S2 | Vulkan core (done) | `src/vk/`: dispatch (D15), core instance/device/VMA (D17/D18/D25), depth target (D23/D28), frame ring + streaming arena (D16), swapchain + pre-rotation (D19–D21, D24, D26). Host-tested on lavapipe; Android swapchain/pre-rotation orientation unverified until S9 |
 | S3 | EGL shim | The 20 EGL functions above + `eglGetProcAddress` dispatch, context/surface ↔ Vulkan swapchain |
 | S4 | GL state decomposition | Packed state blocks, matrix stacks, enable/disable, push/pop attrib, error model |
 | S5 | Geometry | Immediate mode, client arrays, VBOs, display lists, GL_QUADS → indices, streaming buffers |

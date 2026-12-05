@@ -1,0 +1,61 @@
+# Vulkan entry points OrionVK uses (decision D15). One name per line.
+# tools/gen_vk_dispatch.py checks every name against the pinned headers (PFN_ typedef must exist),
+# classifies it as global / instance / device from its first parameter, and records the
+# version/extension block that defines it.
+# vkGetInstanceProcAddr is not listed: it is the one symbol taken with dlsym().
+
+# global
+vkCreateInstance
+vkEnumerateInstanceExtensionProperties
+vkEnumerateInstanceLayerProperties
+vkEnumerateInstanceVersion
+
+# instance / physical device
+vkDestroyInstance
+vkEnumeratePhysicalDevices
+vkGetPhysicalDeviceProperties
+vkGetPhysicalDeviceFeatures
+vkGetPhysicalDeviceQueueFamilyProperties
+vkGetPhysicalDeviceMemoryProperties
+vkGetPhysicalDeviceFormatProperties
+vkEnumerateDeviceExtensionProperties
+vkCreateDevice
+vkGetDeviceProcAddr
+vkDestroySurfaceKHR
+vkGetPhysicalDeviceSurfaceSupportKHR
+vkGetPhysicalDeviceSurfaceCapabilitiesKHR
+vkGetPhysicalDeviceSurfaceFormatsKHR
+vkGetPhysicalDeviceSurfacePresentModesKHR
+vkCreateAndroidSurfaceKHR
+vkCreateDebugUtilsMessengerEXT
+vkDestroyDebugUtilsMessengerEXT
+
+# device
+vkDestroyDevice
+vkGetDeviceQueue
+vkDeviceWaitIdle
+vkQueueSubmit
+vkQueueWaitIdle
+vkCreateCommandPool
+vkDestroyCommandPool
+vkResetCommandPool
+vkAllocateCommandBuffers
+vkBeginCommandBuffer
+vkEndCommandBuffer
+vkCreateFence
+vkDestroyFence
+vkWaitForFences
+vkResetFences
+vkCreateSemaphore
+vkDestroySemaphore
+vkCreateImageView
+vkDestroyImageView
+vkCmdPipelineBarrier
+vkCmdClearColorImage
+vkCmdCopyBuffer
+vkCmdCopyImageToBuffer
+vkCreateSwapchainKHR
+vkDestroySwapchainKHR
+vkGetSwapchainImagesKHR
+vkAcquireNextImageKHR
+vkQueuePresentKHR
