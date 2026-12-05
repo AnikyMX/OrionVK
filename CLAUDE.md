@@ -24,10 +24,17 @@ game did not ask for.
 |---|---|---|
 | `vulkan.h`, `vulkan_core.h`, `vk_platform.h`, `vulkan_android.h` | `third_party/vulkan/include/vulkan/` (committed, Apache-2.0) | Vulkan-Headers tag `v1.1.130` (`VK_HEADER_VERSION 130`) |
 | Minecraft `1.12.2.jar` | `third_party/mc/1.12.2.jar` (gitignored) | SHA1 `0f275bc1547d01fa5f56ba34bdc87d981ee12daf` |
-| ZalithLauncher2 LWJGL **3.3.3** | `third_party/lwjgl/3.3.3/*.jar` (gitignored) | ZalithLauncher2 commit `8a199613428f31df36acbe15b9b0474a46f38c55` |
+| ZalithLauncher2 LWJGL **3.3.3 runtime** (exactly what the game loads) | `third_party/lwjgl/3.3.3/*.jar` (gitignored), from `ZalithLauncher/src/main/assets/app_runtime/lwjgl/3.3.3/` | ZalithLauncher2 commit `8a199613428f31df36acbe15b9b0474a46f38c55`; `lwjgl-3.3.3-merged-modules.jar` SHA1 `d3793a70…` |
+| LWJGL 3.3.3 Android natives, arm64-v8a | `third_party/lwjgl/3.3.3/natives/arm64-v8a/*.so` (gitignored), extracted from `ZalithLauncher/libs/lwjgl-3.3.3-natives-release.aar` (SHA1 `8fece7f9…`) | same commit; `liblwjgl_opengl.so` SHA1 `de71acbf…` |
 
 `scripts/fetch_sources.sh` downloads the gitignored ones and verifies every SHA1. Run it first.
 For Zalith native/Kotlin code, shallow-clone that commit into a scratch dir (read only).
+NDK r30 (`30.0.16248370`, `android-ndk-r30-linux.zip` SHA1 `5107f898313790e449e87eee2183d9a20602dee9`,
+from `https://dl.google.com/android/repository/`) provides `llvm-objdump` for the tools and the toolchain.
+
+Note: `LWJGL/3.3.3/libs/3.3.3/` in Zalith holds the *unpatched* upstream jars. They are not what runs:
+the build merges `lwjgl-opengl` + `lwjgl-glfw` + Zalith patches into `merged-modules.jar`
+(`GLCapabilities` differs: it calls `PojavRendererInit`; 10 GLFW classes differ). Do not use `libs/`.
 
 Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h 770a2af4…`, `vulkan_android.h 9b47f249…`
 (`vulkan_android.h` added in S0 by decision D6: needed for `vkCreateAndroidSurfaceKHR`).
@@ -36,11 +43,18 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 
 - `tools/jvm_refs.py <game.jar> <lwjgl_dir>` — lists every `org/lwjgl/*` method the game references
   and which LWJGL jar defines it. Output committed at `docs/lwjgl_refs_1.12.2.txt`.
+- `tools/abi_surface.py <game.jar> <lwjgl_dir> <liblwjgl_opengl.so> <llvm-objdump> docs/abi_surface.md`
+  — bytecode closure from the game into LWJGL, JNI symbol → address-table index (disassembly),
+  index → GL name (`GLCapabilities.<init>` bytecode), capability-flag rules, export plan.
+  Writes `docs/abi_surface.md` and `docs/gl_exports.txt` (REAL/STUB + ABI from the JNI descriptor).
+- `tools/gen_proc_table.py docs/gl_exports.txt <out.inc>` — perfect hash for `glXGetProcAddress`
+  (run by CMake at build time).
+- `tests/host_proc_table.cpp` — host test of the lookup (all exported names found, others NULL).
 
 ## Verified facts (with how they were checked)
 
 - 1.12.2 references **256** LWJGL methods; **all resolve** in Zalith LWJGL 3.3.3:
-  177 in `lwjgl-opengl.jar`, 75 in `lwjgl-lwjglx.jar` (LWJGL2 compat: Display, Mouse, Keyboard,
+  177 in `lwjgl-3.3.3-merged-modules.jar`, 75 in `lwjgl-lwjglx.jar` (LWJGL2 compat: Display, Mouse, Keyboard,
   util.vector, GLU), 3 in `lwjgl.jar`, 1 inherited from `java/lang/Object`. (`tools/jvm_refs.py`)
 - GL classes used by the game: GL11 (79 refs incl. overloads), GL13, GL14, GL15, GL20, GL30,
   ARBFramebufferObject, ARBMultitexture, ARBShaderObjects, ARBVertexBufferObject, ARBVertexShader,
@@ -55,6 +69,32 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
   eglTerminate, eglGetCurrentSurface, eglQuerySurface — 19 names. Each goes through
   `GLGetProcAddress` (`br_loader.c:36`): `dlsym("eglGetProcAddress")` first, then that pointer is
   called with the name, and plain `dlsym` is the fallback. Total EGL surface = 20 symbols.
+- Zalith loads our GL lib via `-Dorg.lwjgl.opengl.libname=<renderer.getRendererLibrary()>`
+  (`GameLauncher.kt:252,578`) and our EGL lib via env `POJAVEXEC_EGL=<rendererEGLPath>`
+  (`GameLauncher.kt:499` → `egl_loader.c` dlopen; env `LIBGL_GLES`, if set, overrides the EGL name).
+  The EGL bridge is selected only if `POJAV_RENDERER` starts with `"opengles"` (`egl_bridge.c:141`).
+- LWJGL GL provider (`GL$1`, Linux path): `GetProcAddress = dlsym(lib, "glXGetProcAddress")`, else
+  `"glXGetProcAddressARB"`, else `"OSMesaGetProcAddress"`; each name goes through it first, plain
+  `dlsym` is the fallback.
+- `liblwjgl_opengl.so` (arm64): 2228 `Java_*` exports = `GLCapabilities.ADDRESS_BUFFER_SIZE` (2228).
+  Each loads `(*env)->reserved3` (`[env->functions + 0x18]`) = address table, then `[table + 8*i]`.
+  2228 symbols → 2225 distinct indices (3 shared by ARB/EXT TextureStorage); `glClear` = index 12 in
+  both the disassembly and `GLCapabilities.<init>` (`caps.get(12) → glClear`).
+- `GL.createCapabilities` needs `glGetError`, `glGetString`, `glGetIntegerv` (else throws); reads the
+  version via `glGetIntegerv(0x821B/0x821C)`, fallback `glGetString(0x1F02)`; requires ≥ 1.1;
+  extensions via `glGetString(0x1F03)` (< 3.0) or `glGetIntegerv(0x821D)` + `glGetStringi` (≥ 3.0);
+  `glGetIntegerv(0x821E)` for forward-compat. If `POJAV_RENDERER` is set it first calls
+  `fixPojavGLContext` (reflection: `GLFW.glfwMakeContextCurrent(GLFW.mainContext)`).
+- A `GLCapabilities` flag is true only if its version/extension is reported AND every function its
+  `check_*` lists resolves non-NULL. lwjglx `ContextCapabilities` copies `GL_*`/`OpenGL*` flags by
+  reflection. 1.12.2 reads 95 of them (7 absent in GLCapabilities → always false).
+- 1.12.2 path selection (`cii.a()` = OpenGlHelper, bytecode): multitexture/texenv `X,Y = ARB && !OpenGL13`;
+  blend `M = EXT && !OpenGL14`, `Z = OpenGL14 || EXT`; FBO `l = Z && (ARB_fbo || EXT_fbo || OpenGL30)`,
+  type `U`: OpenGL30 → core, else ARB, else EXT; shaders `V = OpenGL21 || ARB triple`, `W = !OpenGL21`;
+  VBO `ac = !OpenGL15 && ARB_vbo`. Every ARB/EXT call in 1.12.2 sits in `cii`, guarded by these.
+  `blr.<init>` (main menu) shows `title.oldgl1` if `!OpenGL20`. `GL_NV_fog_distance` read for fog.
+- Export surface (`docs/abi_surface.md`): 163 GL names reachable through JNI; under D11 →
+  **122 REAL**, **248 STUB**, 42 not exported. Lookup verified on host for all 2162 GLCapabilities names.
 - `vulkan.h` includes `vulkan_android.h` only under `VK_USE_PLATFORM_ANDROID_KHR`;
   `vkCreateAndroidSurfaceKHR` is **not** in `vulkan_core.h`; it is in `vulkan_android.h`
   (`VK_KHR_ANDROID_SURFACE_SPEC_VERSION 6`).
@@ -70,27 +110,47 @@ Header SHA1: `vulkan.h 1129e818…`, `vulkan_core.h e0bd9c64…`, `vk_platform.h
 ## Decisions (recorded)
 
 - D1 Architecture: GL→Vulkan translation layer as a `.so` replacing libGL (+ EGL). No jar/LWJGL patching.
-- D2 LWJGL source of truth: ZalithLauncher2 LWJGL 3.3.3.
+- D2 LWJGL source of truth: ZalithLauncher2 LWJGL 3.3.3 **runtime** (`assets/app_runtime/lwjgl/3.3.3`)
+  + arm64-v8a natives from `libs/lwjgl-3.3.3-natives-release.aar` (revised in S1).
 - D3 Scope: renderer `.so` only.
 - D4 Storage: Vulkan headers committed; jar + LWJGL fetched by script with SHA1.
+- D5 Build: NDK r30 (`30.0.16248370`), CMake + Ninja, minSdk 26, arm64-v8a only, C++23,
+  `-fno-exceptions -fno-rtti`, `c++_static`.
 - D6 Android surface: `vulkan_android.h` from v1.1.130 is a 4th source of truth (committed).
 - D9 This file stays in English.
 - D10 Session plan S1–S9 below approved.
+- D8a One library for GL + EGL (`rendererGLPath` = `rendererEGLPath`). D8b name: `liborionvk.so`.
+- D11 Reported GL: **3.0 core profile A** — `OpenGL13/14/15/20/21/30` must be true, so every function
+  of `check_GL13..check_GL30` must resolve. No ARB/EXT extensions advertised.
+- D12 GL lookup: export `glXGetProcAddress`; GL entry points are hidden from the dynamic symbol table.
+- D12a `glXGetProcAddress` = compile-time perfect hash (generated).
+- D13 STUB entries all point to one shared trap (log + abort).
 
 ## Open decisions (ask before the session that needs them)
 
-- D5 Build: NDK version, CMake/other, min Android API, ABIs, C++ standard, exceptions/RTTI off?
 - D7 GLSL path (ARBShaderObjects/GL20 used by 1.12.2): runtime GLSL→SPIR-V compiler or precompiled set?
-- D8 Packaging: Zalith renderer plugin v2 APK vs. side-loaded libs; one `.so` for GL+EGL or two?
+- D8 Packaging: Zalith renderer plugin v2 APK vs. side-loaded libs (rendererId must start with
+  `opengles` to get the EGL bridge).
+- D14 Strings reported by `glGetString` (GL_VENDOR / GL_RENDERER / GL_VERSION; 1.12.2 checks the vendor
+  for "nvidia"/"ati") and the exact `glGetIntegerv` answers for 0x821B/0x821C/0x821D/0x821E (S4).
 
 ## Session plan
 
 Each session: start by running `scripts/fetch_sources.sh`, re-read this file, ask open decisions it needs.
 
+Build (needs NDK r30):
+```
+cmake -G Ninja -B build -DCMAKE_TOOLCHAIN_FILE=$NDK/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+Implementing a REAL GL function = adding a strong `extern "C"` definition with the ABI in
+`docs/gl_exports.txt`; until then the generated weak alias routes it to the trap.
+
 | # | Session | Output |
 |---|---|---|
 | S0 | Setup (done) | CLAUDE.md, pinned sources, `tools/jvm_refs.py` |
-| S1 | Export surface | Exact native `gl*` names reached via LWJGL 3.3.3 (incl. what `GL.createCapabilities` requires) + EGL set → `docs/abi_surface.md`, generated by a tool. Build skeleton (D5) |
+| S1 | Export surface (done) | Exact native `gl*` names reached via LWJGL 3.3.3 (incl. what `GL.createCapabilities` requires) + EGL set → `docs/abi_surface.md`, generated by a tool. Build skeleton (D5) |
 | S2 | Vulkan core | Instance/device/queues, swapchain on ANativeWindow, memory sub-allocator, frame ring, sync |
 | S3 | EGL shim | The 20 EGL functions above + `eglGetProcAddress` dispatch, context/surface ↔ Vulkan swapchain |
 | S4 | GL state decomposition | Packed state blocks, matrix stacks, enable/disable, push/pop attrib, error model |
