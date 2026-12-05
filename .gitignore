@@ -1,0 +1,4 @@
+third_party/mc/
+third_party/lwjgl/
+*.part
+/build*/
